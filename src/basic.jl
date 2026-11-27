@@ -1254,15 +1254,28 @@ LinearAlgebra.mul!(v::AbstractVecOrMat, u::AbstractVecOrMat, L::ComposedOperator
     end
 end
 
-# w * L.ops[i], into the i-th slot of the cache if it fits. The cache is laid out for L * v,
-# and its slots fit when the operators are square and act on square matrices.
+# w * L.ops[i], into the i-th slot of the cache if it fits
 @inline function _right_mul(L::ComposedOperator, i, w)
     op = L.ops[i]
-    sz = (size(w, 1), size(op, 2))
     T = promote_type(eltype(w), eltype(op))
     cache = isnothing(L.cache) ? nothing : L.cache[i]
-    fits = cache isa AbstractArray && size(cache) == sz && promote_type(eltype(cache), T) == eltype(cache)
-    return mul!(fits ? cache : similar(w, T, sz), w, op)
+    return mul!(_right_scratch(w, cache, T, size(op, 2)), w, op)
+end
+
+function _fits(cache, sz, T)
+    return cache isa AbstractArray && size(cache) == sz && promote_type(eltype(cache), T) == eltype(cache)
+end
+
+function _right_scratch(w::AbstractVecOrMat, cache, T, n)
+    sz = (size(w, 1), n)
+    return _fits(cache, sz, T) ? cache : similar(w, T, sz)
+end
+
+# Row vectors get row vectors over vector scratch, for operators that only act on vectors
+for (op, W) in ((:adjoint, :Adjoint), (:transpose, :Transpose))
+    @eval function _right_scratch(w::$W{<:Any, <:AbstractVector}, cache, T, n)
+        return $op(_fits(cache, (n,), T) ? cache : similar(parent(w), T, n))
+    end
 end
 
 @generated function LinearAlgebra.ldiv!(w::AbstractVecOrMat, L::ComposedOperator, v::AbstractVecOrMat)

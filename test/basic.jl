@@ -764,11 +764,11 @@ end
 @testset "Multiplication and division from the right" begin
     # Adjoint and transposed operators, applied to adjoint and transposed arrays
     for (op, LType) in ((adjoint, AdjointOperator), (transpose, TransposedOperator))
-        A = rand(N, N)
-        D = Bidiagonal(rand(N, N), :L)
-        u = rand(N, K)
-        α = rand()
-        β = rand()
+        A = rand(ComplexF64, N, N)
+        D = Bidiagonal(rand(ComplexF64, N, N), :L)
+        u = rand(ComplexF64, N, K)
+        α = rand(ComplexF64)
+        β = rand(ComplexF64)
 
         AAt = LType(MatrixOperator(A))
         DDt = LType(MatrixOperator(D))
@@ -776,16 +776,22 @@ end
         @test op(u) * AAt ≈ op(A * u)
         @test op(u) / AAt ≈ op(A \ u)
 
-        v = rand(N, K)
+        v = rand(ComplexF64, N, K)
         @test mul!(op(v), op(u), AAt) ≈ op(A * u)
-        v = rand(N, K)
+        v = rand(ComplexF64, N, K)
         w_orig = copy(v)
         @test mul!(op(v), op(u), AAt, α, β) ≈ α * op(A * u) + β * op(w_orig)
 
-        v = rand(N, K)
+        v = rand(ComplexF64, N, K)
         @test ldiv!(op(v), op(u), DDt) ≈ op(D \ u)
         v = copy(u)
         @test ldiv!(op(u), DDt) ≈ op(D \ v)
+
+        # Called as a function, w = α L v + β w, through u' * L.L
+        if op === adjoint
+            w = rand(ComplexF64, N, K)
+            @test AAt(copy(w), u, nothing, nothing, 0.0, α, β) ≈ α * A' * u + β * w
+        end
     end
 
     A = rand(ComplexF64, N, N)
@@ -823,11 +829,36 @@ end
             @test allocs(v, u, L, α, β) == 0
         end
 
+        for op in (adjoint, transpose)
+            @test mul!(op(copy(v)), op(u), L) ≈ op(u) * M
+            @test mul!(op(copy(v)), op(u), L, α, β) ≈ α * op(u) * M + β * op(v)
+        end
+
         # more rows than the cache was set up for
         L isa TensorProductOperator && continue
         uK = rand(ComplexF64, K, N)
         vK = rand(ComplexF64, K, N)
         @test mul!(copy(vK), uK, L, α, β) ≈ α * uK * M + β * vK
+    end
+
+    # Row vectors, with the operators cached for vectors. F acts as A, but only on vectors.
+    x = rand(ComplexF64, N)
+    F = FunctionOperator(
+        (w, v, u, p, t) -> mul!(w, A, v), zeros(ComplexF64, N), zeros(ComplexF64, N);
+        op_adjoint = (w, v, u, p, t) -> mul!(w, A', v), isinplace = true, islinear = true
+    )
+    # F has no transpose
+    for (L, M, ops) in (
+            (MatrixOperator(B) * MatrixOperator(A), B * A, (adjoint, transpose)),
+            (MatrixOperator(B) * F, B * A, (adjoint,)),
+            (F * MatrixOperator(B), A * B, (adjoint,)),
+        )
+        L = cache_operator(L, x)
+        for op in ops
+            y = rand(ComplexF64, N)
+            @test mul!(op(copy(y)), op(x), L) ≈ op(x) * M
+            @test mul!(op(copy(y)), op(x), L, α, β) ≈ α * op(x) * M + β * op(y)
+        end
     end
 end
 

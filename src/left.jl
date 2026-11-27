@@ -202,10 +202,10 @@ for (op, LType, VType) in (
         return v
     end
 
-    # v' ← α * (u' * A') + β * v'
-    # v  ← α * (A  * u ) + β * v
+    # v' ← α  * (u' * A') + β  * v'
+    # v  ← α' * (A  * u ) + β' * v
     @eval function LinearAlgebra.mul!(v::$VType, u::$VType, L::$LType, α, β)
-        mul!(v.parent, L.L, u.parent, α, β)
+        mul!(v.parent, L.L, u.parent, $op(α), $op(β))
         return v
     end
 
@@ -251,7 +251,8 @@ function (L::AdjointOperator)(
     )
     # Update the operator in-place
     update_coefficients!(L.L, u, p, t; kwargs...)
-    mul!(w', v', L.L, α, β)
+    # w' = α' v' L.L + β' w'
+    mul!(w', v', L.L, conj(α), conj(β))
     return w
 end
 
