@@ -1257,10 +1257,15 @@ end
 # w * L.ops[i], into the i-th slot of the cache if it fits
 @inline function _right_mul(L::ComposedOperator, i, w)
     op = L.ops[i]
-    T = promote_type(eltype(w), eltype(op))
+    # As in `cache_self`, a FunctionOperator may not follow `promote_type`
+    T = op isa FunctionOperator ? input_eltype(op) : _matprod_eltype(eltype(w), eltype(op))
     cache = isnothing(L.cache) ? nothing : L.cache[i]
     return mul!(_right_scratch(w, cache, T, size(op, 2)), w, op)
 end
+
+# Sums of Bool products are integers, as in `*`
+_matprod_eltype(S, T) = promote_type(S, T)
+_matprod_eltype(::Type{Bool}, ::Type{Bool}) = Int
 
 function _fits(cache, sz, T)
     return cache isa AbstractArray && size(cache) == sz && promote_type(eltype(cache), T) == eltype(cache)

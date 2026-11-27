@@ -860,6 +860,38 @@ end
             @test mul!(op(copy(y)), op(x), L, α, β) ≈ α * op(x) * M + β * op(y)
         end
     end
+
+    # G maps real vectors to complex ones, and its adjoint complex vectors to real ones
+    G = FunctionOperator(
+        (w::Vector{ComplexF64}, v::Vector{Float64}, u, p, t) -> mul!(w, A, v), zeros(N), zeros(ComplexF64, N);
+        op_adjoint = (w::Vector{Float64}, v::Vector{ComplexF64}, u, p, t) -> (w .= real.(A' * v)),
+        isinplace = true, islinear = true
+    )
+    R = rand(N, N)
+    L = cache_operator(G * MatrixOperator(R), zeros(N))
+    M = real.(A' * x)' * R
+    y = rand(N)
+    @test mul!(copy(y)', x', L) ≈ M
+    @test mul!(copy(y)', x', L, 2.0, -3.0) ≈ 2 * M - 3 * y'
+
+    # Sums of Bool products are integers, without a cache, with an Int one and with a Bool one
+    P = MatrixOperator(ones(Bool, 2, 2))
+    for L in (P * P, cache_operator(P * P, zeros(Int, 2)), cache_operator(P * P, ones(Bool, 2)))
+        for (u, v) in ((ones(Bool, 2, 2), ones(Int, 2, 2)), (ones(Bool, 2)', ones(Int, 2)'), (transpose(ones(Bool, 2)), transpose(ones(Int, 2))))
+            @test mul!(copy(v), u, L) == fill(4, size(v))
+            @test mul!(copy(v), u, L, 2, 3) == fill(11, size(v))
+        end
+    end
+
+    # Row vectors reach the sparse kernels, thousands of times faster than the generic ones
+    S = MatrixOperator(spdiagm(-1 => rand(4095), 0 => rand(4096), 1 => rand(4095)))
+    xs = rand(4096)
+    ys = rand(4096)
+    for op in (adjoint, transpose)
+        kernel = minimum(@elapsed(mul!(ys, op(S.A), xs, 2.0, 1.0)) for _ in 1:5)
+        @test minimum(@elapsed(mul!(op(ys), op(xs), S)) for _ in 1:5) < 10 * kernel
+        @test minimum(@elapsed(mul!(op(ys), op(xs), S, 2.0, 1.0)) for _ in 1:5) < 10 * kernel
+    end
 end
 
 @testset "InvertedOperator" begin
