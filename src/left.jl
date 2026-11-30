@@ -192,15 +192,17 @@ for (op, LType, VType) in (
     @eval Base.:*(u::$VType, L::$LType) = $op(L.L * u.parent)
     @eval Base.:/(u::$VType, L::$LType) = $op(L.L \ u.parent)
 
-    # v = u op(L.L), from the right if L.L has it, otherwise as op(v) = L.L op(u)
+    # v = u op(L.L), by L.L's own op(L.L) from the right, otherwise as op(v) = L.L op(u)
     @eval has_right_mul!(L::$LType) = has_right_mul!(L.L)
     @eval function LinearAlgebra.mul!(v::AbstractVecOrMat, u::AbstractVecOrMat, L::$LType)
-        has_right_mul!(L.L) && return mul!(v, u, $op(L.L))
+        A = $op(L.L)
+        has_right_mul!(A) && !(A isa $LType) && return mul!(v, u, A)
         mul!($op(v), L.L, $op(u))
         return v
     end
     @eval function LinearAlgebra.mul!(v::AbstractVecOrMat, u::AbstractVecOrMat, L::$LType, α, β)
-        has_right_mul!(L.L) && return mul!(v, u, $op(L.L), α, β)
+        A = $op(L.L)
+        has_right_mul!(A) && !(A isa $LType) && return mul!(v, u, A, α, β)
         mul!($op(v), L.L, $op(u), $op(α), $op(β))
         return v
     end
