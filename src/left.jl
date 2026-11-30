@@ -10,19 +10,18 @@ for op in (:*, :\)
     end
 end
 
+# Fallback for v = u L, as (L' u')' or (Lᵀ uᵀ)ᵀ, not through AdjointOperator(L), which comes back here
 function LinearAlgebra.mul!(
         v::AbstractVecOrMat,
         u::AbstractVecOrMat,
         L::AbstractSciMLOperator
     )
-    op = (u isa Transpose) | (v isa Transpose) ? transpose : adjoint
+    op = (u isa Transpose) | (v isa Transpose) | (L' isa AdjointOperator) ? transpose : adjoint
     mul!(op(v), op(L), op(u))
     return v
 end
 
-# Generic fallback through (L' u')'. `MatrixOperator`, `ScaledOperator`, `AddedOperator` and
-# `ComposedOperator` multiply from the right directly instead, because the destination op(v)
-# is a wrapper that the kernels of array types such as `SparseMatrixCSC` do not accept.
+# (α u L + β v)' = α' L' u' + β' v'
 function LinearAlgebra.mul!(
         v::AbstractVecOrMat,
         u::AbstractVecOrMat,
@@ -30,8 +29,7 @@ function LinearAlgebra.mul!(
         α,
         β
     )
-    op = (u isa Transpose) | (v isa Transpose) ? transpose : adjoint
-    # (α u L + β v)' = α' L' u' + β' v'
+    op = (u isa Transpose) | (v isa Transpose) | (L' isa AdjointOperator) ? transpose : adjoint
     mul!(op(v), op(L), op(u), op(α), op(β))
     return v
 end
@@ -72,9 +70,8 @@ Lazy adjoint wrapper for an `AbstractSciMLOperator`.
 
 # Interface Rules
 
-Construct through `adjoint(L)` or `L'`. The wrapper delegates updates and
-matrix-like application to the adjoint action of `L`; it is valid only when
-`has_adjoint(L)` is true.
+Construct through `adjoint(L)` or `L'`. The wrapper delegates updates to `L` and
+applies `L'` through the multiplication of `L` from the right, as ``L'v = (v'L)'``.
 """
 struct AdjointOperator{T, LType} <: AbstractSciMLOperator{T}
     L::LType
@@ -100,9 +97,10 @@ Lazy transpose wrapper for an `AbstractSciMLOperator`.
 
 # Interface Rules
 
-Construct through `transpose(L)`. The wrapper delegates updates and
-matrix-like application to the transpose action of `L`; complex operators
-must distinguish this from `adjoint(L)`.
+Construct through `transpose(L)`. The wrapper delegates updates to `L` and
+applies `transpose(L)` through the multiplication of `L` from the right, as
+``L^T v = (v^T L)^T``, when `has_right_mul!(L)`. Otherwise it applies `L'`, and
+conjugates for a complex `L`, or the matrix of `L` if `L` has no adjoint.
 """
 struct TransposedOperator{T, LType} <: AbstractSciMLOperator{T}
     L::LType
@@ -174,20 +172,19 @@ for (op, LType, VType) in (
     @eval has_ldiv(L::$LType) = has_ldiv(L.L)
     @eval has_ldiv!(L::$LType) = has_ldiv!(L.L)
 
+    # Not reshape(u, size(L, 1)), which fails for matrices and non-square L
     @eval function cache_internals(L::$LType, u::AbstractVecOrMat)
-        @reset L.L = cache_operator(L.L, reshape(u, size(L, 1)))
+        @reset L.L = cache_operator(L.L, similar(u, size(L, 1), size(u)[2:end]...))
         return L
     end
 
     # Like `ScaledOperator`, these wrappers hold no scratch of their own and so are
-    # transparent to the sharing described in `getcache`. The reshape is the same one
-    # `cache_internals` above does: what the wrapper is applied to is not what the operator
-    # it wraps is applied to.
+    # transparent to the sharing described in `getcache`.
     @eval getcache(L::$LType) = getcache(L.L)
     @eval update_cache(L::$LType, new_cache) = @reset L.L = update_cache(L.L, new_cache)
 
     @eval function adopt_cache(L::$LType, cache, u::AbstractVecOrMat)
-        inner = adopt_cache(L.L, cache, reshape(u, size(L, 1)))
+        inner = adopt_cache(L.L, cache, similar(u, size(L, 1), size(u)[2:end]...))
         return inner === nothing ? nothing : (@reset L.L = inner)
     end
 
@@ -195,18 +192,23 @@ for (op, LType, VType) in (
     @eval Base.:*(u::$VType, L::$LType) = $op(L.L * u.parent)
     @eval Base.:/(u::$VType, L::$LType) = $op(L.L \ u.parent)
 
-    # v' ← u' * A'
-    # v  ← A  * u
-    @eval function LinearAlgebra.mul!(v::$VType, u::$VType, L::$LType)
-        mul!(v.parent, L.L, u.parent)
+    # v = u op(L.L), from the right if L.L has it, otherwise as op(v) = L.L op(u)
+    @eval has_right_mul!(L::$LType) = has_right_mul!(L.L)
+    @eval function LinearAlgebra.mul!(v::AbstractVecOrMat, u::AbstractVecOrMat, L::$LType)
+        has_right_mul!(L.L) && return mul!(v, u, $op(L.L))
+        mul!($op(v), L.L, $op(u))
+        return v
+    end
+    @eval function LinearAlgebra.mul!(v::AbstractVecOrMat, u::AbstractVecOrMat, L::$LType, α, β)
+        has_right_mul!(L.L) && return mul!(v, u, $op(L.L), α, β)
+        mul!($op(v), L.L, $op(u), $op(α), $op(β))
         return v
     end
 
-    # v' ← α  * (u' * A') + β  * v'
-    # v  ← α' * (A  * u ) + β' * v
-    @eval function LinearAlgebra.mul!(v::$VType, u::$VType, L::$LType, α, β)
-        mul!(v.parent, L.L, u.parent, $op(α), $op(β))
-        return v
+    @eval update_coefficients(L::$LType, u, p, t; kwargs...) = $LType(update_coefficients(L.L, u, p, t; kwargs...))
+    @eval function Base.:*(L::$LType, v::AbstractVecOrMat)
+        w = similar(v, promote_type(eltype(L), eltype(v)), size(L, 1), size(v)[2:end]...)
+        return mul!(w, L, v)
     end
 
     # v' ← u' / A'
@@ -224,61 +226,42 @@ for (op, LType, VType) in (
     end
 end
 
-# For AdjointOperator
-# Out-of-place: v is action vector, u is update vector
-function (L::AdjointOperator)(v::AbstractVecOrMat, u, p, t; kwargs...)
-    # Adjoint operator applied to v means L.L' * v
-    # For matrices: (A')v = (v'A)'
-    # This means we need to compute L.L(v', u, p, t)'
-    # Update the operator first, then apply adjoint operator
-    L_updated = update_coefficients(L.L, u, p, t; kwargs...)
-    # (A')v = (v'A)' where v'A is computed by A'*v'
-    return (L_updated' * v')'
-end
-
-# In-place: w is destination, v is action vector, u is update vector
-function (L::AdjointOperator)(w::AbstractVecOrMat, v::AbstractVecOrMat, u, p, t; kwargs...)
-    # Update the operator in-place
-    update_coefficients!(L.L, u, p, t; kwargs...)
-    # Use direct in-place multiplicatieon for adjoints
+# L.L' v = (v' L.L)'
+function LinearAlgebra.mul!(w::AbstractVecOrMat, L::AdjointOperator, v::AbstractVecOrMat)
     mul!(w', v', L.L)
     return w
 end
-
-# In-place with scaling: w = α*(L*v) + β*w
-function (L::AdjointOperator)(
-        w::AbstractVecOrMat, v::AbstractVecOrMat, u, p, t, α, β; kwargs...
-    )
-    # Update the operator in-place
-    update_coefficients!(L.L, u, p, t; kwargs...)
-    # w' = α' v' L.L + β' w'
+function LinearAlgebra.mul!(w::AbstractVecOrMat, L::AdjointOperator, v::AbstractVecOrMat, α, β)
     mul!(w', v', L.L, conj(α), conj(β))
     return w
 end
 
-# For TransposedOperator
-# Out-of-place
-function (L::TransposedOperator)(v::AbstractVecOrMat, u, p, t; kwargs...)
-    L_updated = update_coefficients(L.L, u, p, t; kwargs...)
-    # (A^T)v = (v'A)' where v'A is computed by A'*v'
-    return (L_updated' * v')'
-end
-
-# In-place
-function (L::TransposedOperator)(
-        w::AbstractVecOrMat, v::AbstractVecOrMat, u, p, t; kwargs...
-    )
-    update_coefficients!(L.L, u, p, t; kwargs...)
-    mul!(w', v', L.L)
+# transpose(L.L) v = transpose(transpose(v) L.L), or else conj(L.L' conj(v)), or else by the matrix
+function LinearAlgebra.mul!(w::AbstractVecOrMat, L::TransposedOperator, v::AbstractVecOrMat)
+    if has_right_mul!(L.L)
+        mul!(transpose(w), transpose(v), L.L)
+    elseif L.L' isa AdjointOperator
+        mul!(w, concretize(L), v)
+    elseif isreal(L.L)
+        mul!(w, L.L', v)
+    else
+        mul!(w, L.L', conj(v))
+        conj!(w)
+    end
     return w
 end
-
-# In-place with scaling
-function (L::TransposedOperator)(
-        w::AbstractVecOrMat, v::AbstractVecOrMat, u, p, t, α, β; kwargs...
-    )
-    update_coefficients!(L.L, u, p, t; kwargs...)
-    mul!(w', v', L.L, α, β)
+function LinearAlgebra.mul!(w::AbstractVecOrMat, L::TransposedOperator, v::AbstractVecOrMat, α, β)
+    if has_right_mul!(L.L)
+        mul!(transpose(w), transpose(v), L.L, α, β)
+    elseif L.L' isa AdjointOperator
+        mul!(w, concretize(L), v, α, β)
+    elseif isreal(L.L)
+        mul!(w, L.L', v, α, β)
+    else
+        conj!(w)
+        mul!(w, L.L', conj(v), conj(α), conj(β))
+        conj!(w)
+    end
     return w
 end
 #

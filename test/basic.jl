@@ -787,11 +787,20 @@ end
         v = copy(u)
         @test ldiv!(op(u), DDt) ≈ op(D \ v)
 
-        # Called as a function, w = α L v + β w, through u' * L.L
-        if op === adjoint
-            w = rand(ComplexF64, N, K)
-            @test AAt(copy(w), u, nothing, nothing, 0.0, α, β) ≈ α * A' * u + β * w
+        # Called as a function, also for a matrix-free operator with an adjoint but no transpose
+        F = FunctionOperator(
+            (w, v, u, p, t) -> mul!(w, A, v), zeros(ComplexF64, N), zeros(ComplexF64, N);
+            op_adjoint = (w, v, u, p, t) -> mul!(w, A', v), isinplace = true, islinear = true
+        )
+        x = rand(ComplexF64, N)
+        w = rand(ComplexF64, N)
+        for L in (AAt, LType(F))
+            @test L(x, nothing, nothing, 0.0) ≈ op(A) * x
+            @test L(copy(w), x, nothing, nothing, 0.0) ≈ op(A) * x
+            @test L(copy(w), x, nothing, nothing, 0.0, α, β) ≈ α * op(A) * x + β * w
         end
+        @test has_right_mul!(AAt)
+        @test !has_right_mul!(LType(F))
     end
 
     A = rand(ComplexF64, N, N)
@@ -801,11 +810,13 @@ end
     β = rand(ComplexF64)
     allocs(v, u, L, α, β) = @allocated mul!(v, u, L, α, β)
 
-    # MatrixOperator with an adjoint or transposed destination, as passed by the generic fallback
+    # MatrixOperator with an adjoint or transposed destination, also a row vector
     for op in (adjoint, transpose)
         v = rand(ComplexF64, N, N)
         @test mul!(op(copy(v)), MatrixOperator(B), op(u)) ≈ B * op(u)
         @test mul!(op(copy(v)), MatrixOperator(B), op(u), α, β) ≈ α * B * op(u) + β * op(v)
+        @test mul!(op(zeros(Int, 3)), MatrixOperator([1 2]), [2 1 4; 3 2 1]) == [8 5 6]
+        @test mul!(op(ones(Int, 3)), MatrixOperator([1 2]), [2 1 4; 3 2 1], 2, 3) == [19 13 15]
     end
 
     for L in (
@@ -815,6 +826,10 @@ end
             MatrixOperator(A) + 2 * MatrixOperator(B),
             MatrixOperator(A) * MatrixOperator(B),
             ScalarOperator(2im) * (MatrixOperator(B') * MatrixOperator(B)) + MatrixOperator(A),
+            # with an IdentityOperator
+            MatrixOperator(B) + 2.0,
+            AdjointOperator(MatrixOperator(A) * MatrixOperator(B)),
+            TransposedOperator(MatrixOperator(B)),
             # through the generic fallback (L' u')'
             TensorProductOperator(rand(ComplexF64, 2, 2), rand(ComplexF64, 4, 4)),
         )
@@ -841,23 +856,30 @@ end
         @test mul!(copy(vK), uK, L, α, β) ≈ α * uK * M + β * vK
     end
 
-    # Row vectors, with the operators cached for vectors. F acts as A, but only on vectors.
+    @test mul!(copy(u), u, NullOperator(N), α, β) ≈ β * u
+    @test has_right_mul!(MatrixOperator(A) * (2.0 * MatrixOperator(B) + IdentityOperator(N)))
+
+    # Row vectors. F acts as A only on vectors, and has an adjoint but no transpose.
     x = rand(ComplexF64, N)
     F = FunctionOperator(
         (w, v, u, p, t) -> mul!(w, A, v), zeros(ComplexF64, N), zeros(ComplexF64, N);
         op_adjoint = (w, v, u, p, t) -> mul!(w, A', v), isinplace = true, islinear = true
     )
-    # F has no transpose
-    for (L, M, ops) in (
-            (MatrixOperator(B) * MatrixOperator(A), B * A, (adjoint, transpose)),
-            (MatrixOperator(B) * F, B * A, (adjoint,)),
-            (F * MatrixOperator(B), A * B, (adjoint,)),
+    @test !has_right_mul!(MatrixOperator(B) + F)
+    for (L, M) in (
+            (MatrixOperator(B) * MatrixOperator(A), B * A),
+            (F, A),
+            (MatrixOperator(B) + F, B + A),
+            (MatrixOperator(B) * F, B * A),
+            (F * MatrixOperator(B), A * B),
         )
         L = cache_operator(L, x)
-        for op in ops
+        # Only an operator that multiplies from the right takes mixed wrappers
+        for opx in (adjoint, transpose), opy in (adjoint, transpose)
+            (opx === opy || has_right_mul!(L)) || continue
             y = rand(ComplexF64, N)
-            @test mul!(op(copy(y)), op(x), L) ≈ op(x) * M
-            @test mul!(op(copy(y)), op(x), L, α, β) ≈ α * op(x) * M + β * op(y)
+            @test mul!(opy(copy(y)), opx(x), L) ≈ opx(x) * M
+            @test mul!(opy(copy(y)), opx(x), L, α, β) ≈ α * opx(x) * M + β * opy(y)
         end
     end
 
@@ -867,12 +889,19 @@ end
         op_adjoint = (w::Vector{Float64}, v::Vector{ComplexF64}, u, p, t) -> (w .= real.(A' * v)),
         isinplace = true, islinear = true
     )
-    R = rand(N, N)
-    L = cache_operator(G * MatrixOperator(R), zeros(N))
-    M = real.(A' * x)' * R
-    y = rand(N)
-    @test mul!(copy(y)', x', L) ≈ M
-    @test mul!(copy(y)', x', L, 2.0, -3.0) ≈ 2 * M - 3 * y'
+    # with a real or a complex second factor
+    for R in (rand(N, N), rand(ComplexF64, N, N))
+        L = cache_operator(G * MatrixOperator(R), zeros(N))
+        M = real.(A' * x)' * R
+        y = rand(eltype(R), N)
+        @test mul!(copy(y)', x', L) ≈ M
+        @test mul!(copy(y)', x', L, 2.0, -3.0) ≈ 2 * M - 3 * y'
+    end
+
+    # W = J - I / 2 has only the three-argument mul! and, with J = F, no matrix
+    W = WOperator{true}(I, 2.0, F, x)
+    y = rand(ComplexF64, N)
+    @test mul!(copy(y), W, x, α, β) ≈ α * (A * x - x / 2) + β * y
 
     # Sums of Bool products are integers, without a cache, with an Int one and with a Bool one
     P = MatrixOperator(ones(Bool, 2, 2))

@@ -97,6 +97,14 @@ end
     return mul!(w, I, v, α, β)
 end
 
+# v = u * L
+has_right_mul!(::IdentityOperator) = true
+LinearAlgebra.mul!(v::AbstractVecOrMat, u::AbstractVecOrMat, ii::IdentityOperator) = mul!(v, u, ii, true, false)
+function LinearAlgebra.mul!(v::AbstractVecOrMat, u::AbstractVecOrMat, ii::IdentityOperator, α, β)
+    @assert size(u, 2) == ii.len
+    return mul!(v, u, true, α, β)
+end
+
 function LinearAlgebra.ldiv!(w::AbstractVecOrMat, ii::IdentityOperator, v::AbstractVecOrMat)
     return _identity_copy!(w, ii, v)
 end
@@ -267,6 +275,15 @@ function LinearAlgebra.mul!(
     @assert size(v, 1) == nn.N
     @assert size(w, 1) == nn.M
     return iszero(β) ? fill!(w, false) : lmul!(β, w)
+end
+
+# v = u * L
+has_right_mul!(::NullOperator) = true
+LinearAlgebra.mul!(v::AbstractVecOrMat, u::AbstractVecOrMat, nn::NullOperator) = mul!(v, u, nn, true, false)
+function LinearAlgebra.mul!(v::AbstractVecOrMat, u::AbstractVecOrMat, nn::NullOperator, α, β)
+    @assert size(u, 2) == nn.M
+    @assert size(v, 2) == nn.N
+    return iszero(β) ? fill!(v, false) : lmul!(β, v)
 end
 
 # Out-of-place: v is action vector, u is update vector
@@ -546,6 +563,7 @@ end
 end
 
 # v = u * L
+has_right_mul!(L::ScaledOperator) = has_right_mul!(L.L)
 LinearAlgebra.mul!(v::AbstractVecOrMat, u::AbstractVecOrMat, L::ScaledOperator) = mul!(v, u, L, true, false)
 @inline function LinearAlgebra.mul!(v::AbstractVecOrMat, u::AbstractVecOrMat, L::ScaledOperator, α, β)
     iszero(L.λ) && return iszero(β) ? fill!(v, false) : lmul!(β, v)
@@ -877,8 +895,16 @@ end
     end
 end
 
-# v = u * L
-LinearAlgebra.mul!(v::AbstractVecOrMat, u::AbstractVecOrMat, L::AddedOperator) = mul!(v, u, L, true, false)
+# v = u * L, summand by summand, each from the right or through the fallback
+has_right_mul!(L::AddedOperator) = all(has_right_mul!, L.ops)
+@generated function LinearAlgebra.mul!(v::AbstractVecOrMat, u::AbstractVecOrMat, L::AddedOperator)
+    N = length(L.parameters[2].parameters)  # Number of operators
+    return quote
+        mul!(v, u, L.ops[1])
+        @nexprs $(N - 1) i -> mul!(v, u, L.ops[i + 1], true, true)
+        return v
+    end
+end
 @generated function LinearAlgebra.mul!(v::AbstractVecOrMat, u::AbstractVecOrMat, L::AddedOperator, α, β)
     N = length(L.parameters[2].parameters)  # Number of operators
     return quote
@@ -1243,44 +1269,39 @@ function LinearAlgebra.mul!(
     return axpy!(β, cache, w)
 end
 
-# v = u * L = ((u * L.ops[1]) * L.ops[2]) ⋯ * L.ops[N]
-LinearAlgebra.mul!(v::AbstractVecOrMat, u::AbstractVecOrMat, L::ComposedOperator) = mul!(v, u, L, true, false)
+# v = u * L = ((u * L.ops[1]) * L.ops[2]) ⋯ * L.ops[N] if every factor has it, otherwise (L' u')'
+has_right_mul!(L::ComposedOperator) = all(has_right_mul!, L.ops)
+function LinearAlgebra.mul!(v::AbstractVecOrMat, u::AbstractVecOrMat, L::ComposedOperator)
+    has_right_mul!(L) && return mul!(v, u, L, true, false)
+    op = (u isa Transpose) | (v isa Transpose) ? transpose : adjoint
+    mul!(op(v), op(L), op(u))
+    return v
+end
 @generated function LinearAlgebra.mul!(v::AbstractVecOrMat, u::AbstractVecOrMat, L::ComposedOperator, α, β)
     N = length(L.parameters[2].parameters)  # Number of operators
     return quote
+        if !has_right_mul!(L)
+            op = (u isa Transpose) | (v isa Transpose) ? transpose : adjoint
+            mul!(op(v), op(L), op(u), op(α), op(β))
+            return v
+        end
         w_0 = u
-        @nexprs $(N - 1) i -> w_i = _right_mul(L, i, w_{i - 1})
+        @nexprs $(N - 1) i -> w_i = mul!(_right_scratch(w_{i - 1}, L, i), w_{i - 1}, L.ops[i])
         return mul!(v, $(Symbol(:w_, N - 1)), L.ops[$N], α, β)
     end
 end
 
-# w * L.ops[i], into the i-th slot of the cache if it fits
-@inline function _right_mul(L::ComposedOperator, i, w)
-    op = L.ops[i]
-    # As in `cache_self`, a FunctionOperator may not follow `promote_type`
-    T = op isa FunctionOperator ? input_eltype(op) : _matprod_eltype(eltype(w), eltype(op))
-    cache = isnothing(L.cache) ? nothing : L.cache[i]
-    return mul!(_right_scratch(w, cache, T, size(op, 2)), w, op)
-end
-
-# Sums of Bool products are integers, as in `*`
-_matprod_eltype(S, T) = promote_type(S, T)
-_matprod_eltype(::Type{Bool}, ::Type{Bool}) = Int
-
-function _fits(cache, sz, T)
-    return cache isa AbstractArray && size(cache) == sz && promote_type(eltype(cache), T) == eltype(cache)
-end
-
-function _right_scratch(w::AbstractVecOrMat, cache, T, n)
-    sz = (size(w, 1), n)
-    return _fits(cache, sz, T) ? cache : similar(w, T, sz)
-end
-
-# Row vectors get row vectors over vector scratch, for operators that only act on vectors
-for (op, W) in ((:adjoint, :Adjoint), (:transpose, :Transpose))
-    @eval function _right_scratch(w::$W{<:Any, <:AbstractVector}, cache, T, n)
-        return $op(_fits(cache, (n,), T) ? cache : similar(parent(w), T, n))
+# Scratch for w * L.ops[i]: the i-th cache slot if it fits, a row over a vector if w is a row
+@inline function _right_scratch(w, L::ComposedOperator, i)
+    T = promote_type(eltype(w), eltype(L.ops[i]))
+    T = T === Bool ? Int : T  # sums of Bool products are integers, as in `*`
+    c = isnothing(L.cache) ? nothing : L.cache[i]
+    n = size(L.ops[i], 2)
+    if w isa Union{Adjoint{<:Any, <:AbstractVector}, Transpose{<:Any, <:AbstractVector}}
+        op = w isa Adjoint ? adjoint : transpose
+        return op(c isa AbstractVector{T} && length(c) == n ? c : similar(parent(w), T, n))
     end
+    return c isa AbstractMatrix{T} && size(c) == (size(w, 1), n) ? c : similar(w, T, size(w, 1), n)
 end
 
 @generated function LinearAlgebra.ldiv!(w::AbstractVecOrMat, L::ComposedOperator, v::AbstractVecOrMat)
