@@ -238,6 +238,12 @@ function LinearAlgebra.mul!(w::AbstractVecOrMat, L::AdjointOperator, v::Abstract
     return w
 end
 
+_conjugated_input(v::AbstractArray) = conj(v)
+function _conjugated_input(v::SubArray)
+    # Adjoint callbacks may dispatch on the input view.
+    return conj!(view(copy(parent(v)), parentindices(v)...))
+end
+
 # transpose(L.L) v = transpose(transpose(v) L.L), or else conj(L.L' conj(v)), or else by the matrix
 function LinearAlgebra.mul!(w::AbstractVecOrMat, L::TransposedOperator, v::AbstractVecOrMat)
     if has_right_mul!(L.L)
@@ -247,7 +253,7 @@ function LinearAlgebra.mul!(w::AbstractVecOrMat, L::TransposedOperator, v::Abstr
     elseif isreal(L.L)
         mul!(w, L.L', v)
     else
-        mul!(w, L.L', conj(v))
+        mul!(w, L.L', _conjugated_input(v))
         conj!(w)
     end
     return w
@@ -258,11 +264,16 @@ function LinearAlgebra.mul!(w::AbstractVecOrMat, L::TransposedOperator, v::Abstr
     elseif L.L' isa AdjointOperator
         mul!(w, concretize(L), v, α, β)
     elseif isreal(L.L)
+        iszero(β) && fill!(w, zero(eltype(w)))
         mul!(w, L.L', v, α, β)
     else
-        conj!(w)
-        mul!(w, L.L', conj(v), conj(α), conj(β))
-        conj!(w)
+        x = _conjugated_input(v)
+        iszero(β) ? fill!(w, zero(eltype(w))) : conj!(w)
+        try
+            mul!(w, L.L', x, conj(α), conj(β))
+        finally
+            conj!(w)
+        end
     end
     return w
 end
