@@ -923,6 +923,39 @@ end
     end
 end
 
+@testset "FunctionOperator transpose preserves callback inputs" begin
+    A = ComplexF64[1 + im 2; 3 4 - im]
+    v = view(ComplexF64[2 - im, 0, -1 + 3im, 0], 1:2:3)
+    w = view(ComplexF64[0, 1 + 2im, 0, -3 + im], 2:2:4)
+    w0, v0 = copy(w), copy(v)
+    F = FunctionOperator(
+        (w, v, u, p, t) -> mul!(w, A, v), w, v;
+        op_adjoint = (w::SubArray, v::SubArray, u, p, t) -> mul!(w, A', v),
+        islinear = true
+    )
+    α, β = 2 + 3im, -1 + 2im
+    @test transpose(F)(w, v, nothing, nothing, 0, α, β) === w
+    @test w ≈ α * transpose(A) * v0 + β * w0
+    @test v == v0
+
+    @test mul!(w, transpose(F), v) === w
+    @test w ≈ transpose(A) * v0
+    @test v == v0
+
+    B = real.(A)
+    G = FunctionOperator(
+        (v, u, p, t) -> B * v, w0, v0;
+        op_adjoint = (v, u, p, t) -> B' * v, T = eltype(B), islinear = true
+    )
+    z = fill(ComplexF64(NaN), length(w0))
+    @test transpose(G)(z, v0, nothing, nothing, 0, α, 0.0 + 0.0im) === z
+    @test z ≈ α * transpose(B) * v0
+
+    fill!(w, NaN)
+    @test transpose(F)(w, v, nothing, nothing, 0, α, 0.0 + 0.0im) === w
+    @test w ≈ α * transpose(A) * v0
+end
+
 @testset "InvertedOperator" begin
     s = rand(N)
     D = Diagonal(s) |> MatrixOperator
