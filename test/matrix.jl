@@ -815,6 +815,34 @@ end
     end
 end
 
+@testset "TensorProductOperator, tall inner factor ($label)" for (label, sizes) in (
+        ("square outer", ((2, 2), (4, 2))),
+        ("wide outer", ((2, 3), (5, 2))),
+        ("tall outer", ((3, 2), (4, 1))),
+        ("three factors", ((2, 2), (4, 2), (3, 1))),
+    )
+    mats = map(s -> rand(s...), sizes)
+    op = TensorProductOperator(mats...)
+    M = kron(mats...)
+    α, β = rand(), rand()
+
+    @test size(op) == size(M)
+
+    for v in (rand(size(M, 2)), rand(size(M, 2), K))
+        opc = cache_operator(op, v)
+        @test iscached(opc)
+
+        w = zeros(size(M, 1), size(v)[2:end]...)
+        mul!(w, opc, v)
+        @test w ≈ M * v
+
+        w = rand(size(M, 1), size(v)[2:end]...)
+        orig_w = copy(w)
+        mul!(w, opc, v, α, β)
+        @test w ≈ α * (M * v) + β * orig_w
+    end
+end
+
 @testset "TensorProductOperator non-isbits cache_operator ($T)" for T in (
         BigFloat, ComplexF32,
     )

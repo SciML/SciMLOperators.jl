@@ -531,7 +531,9 @@ function cache_internals(L::TensorProductOperator, v::AbstractVecOrMat)
     k = size(v, 2)
 
     vinner = reshape(v, (ni, no * k))
-    vouter = reshape(@view(v[1:(no * mi * k)]), (no, mi * k))
+    # `outer` acts on the `(no, mi * k)` intermediate, which has more entries than `v`
+    # whenever `inner` is tall (`mi > ni`), so it cannot be carved out of `v`.
+    vouter = fill!(similar(v, (no, mi * k)), zero(eltype(v)))
 
     @reset L.ops[2] = cache_operator(inner, vinner)
     @reset L.ops[1] = cache_operator(outer, vouter)
