@@ -174,7 +174,7 @@ for op in (
     @eval function Base.$op(L::MatrixOperator)
         isconstant(L) && return MatrixOperator($op(L.A))
 
-        update_func = L.update_func === nothing ? nothing :
+        update_func = isnothingfunc(L.update_func) ? nothing :
             (
                 A, u, p, t; kwargs...,
             ) -> $op(
@@ -186,7 +186,7 @@ for op in (
                     kwargs...
                 )
             )
-        update_func! = L.update_func! === nothing ? nothing :
+        update_func! = isnothingfunc(L.update_func!) ? nothing :
             (
                 A, u, p, t; kwargs...,
             ) -> $op(
@@ -211,7 +211,7 @@ end
 function Base.conj(L::MatrixOperator)
     isconstant(L) && return MatrixOperator(conj(L.A))
 
-    update_func = L.update_func === nothing ? nothing :
+    update_func = isnothingfunc(L.update_func) ? nothing :
         (
             A, u, p, t; kwargs...,
         ) -> conj(
@@ -223,7 +223,7 @@ function Base.conj(L::MatrixOperator)
                 kwargs...
             )
         )
-    update_func! = L.update_func! === nothing ? nothing :
+    update_func! = isnothingfunc(L.update_func!) ? nothing :
         (
             A, u, p, t; kwargs...,
         ) -> begin
@@ -258,7 +258,7 @@ function update_coefficients!(L::MatrixOperator, u, p, t; kwargs...)
     if !isnothingfunc(L.update_func!)
         L.update_func!(L.A, u, p, t; kwargs...)
     elseif !isnothingfunc(L.update_func)
-        if !ArrayInterface.ismutable(L.A)
+        if !_can_update_storage(L.A)
             msg = """`update_coefficients!` cannot update a `MatrixOperator` holding
             an immutable matrix ($(typeof(L.A))) through an out-of-place
             `update_func`. Use `update_coefficients(L, u, p, t)` instead, or
@@ -270,9 +270,9 @@ function update_coefficients!(L::MatrixOperator, u, p, t; kwargs...)
     return nothing
 end
 
-function _inplace_updatable(L::MatrixOperator)
+function _inplace_updatable(L::MatrixOperator, u, p, t)
     return isnothingfunc(L.update_func) || !isnothingfunc(L.update_func!) ||
-        ArrayInterface.ismutable(L.A)
+        _can_copyto_array(L.A)
 end
 
 # Out-of-place: v is action vector, u is update vector
@@ -876,13 +876,29 @@ function update_coefficients(L::AffineOperator, u, p, t; kwargs...)
 end
 
 function update_coefficients!(L::AffineOperator, u, p, t; kwargs...)
-    if !isnothingfunc(L.update_func)
+    if !isnothingfunc(L.update_func!)
         L.update_func!(L.b, u, p, t; kwargs...)
+    elseif !isnothingfunc(L.update_func)
+        if !_can_update_storage(L.b)
+            msg = """`update_coefficients!` cannot update an `AffineOperator` holding
+            an immutable `b` ($(typeof(L.b))) through an out-of-place
+            `update_func`. Use `update_coefficients(L, u, p, t)` instead, or
+            construct the operator with a mutating `update_func!`."""
+            throw(ArgumentError(msg))
+        end
+        copyto!(L.b, L.update_func(L.b, u, p, t; kwargs...))
     end
     for op in getops(L)
         update_coefficients!(op, u, p, t; kwargs...)
     end
     return nothing
+end
+
+function _inplace_updatable(L::AffineOperator, u, p, t)
+    b_updatable = isnothingfunc(L.update_func) || !isnothingfunc(L.update_func!) ||
+        _can_copyto_array(L.b)
+    return b_updatable && _inplace_updatable(L.A, u, p, t) &&
+        _inplace_updatable(L.B, u, p, t)
 end
 
 # Copy method to avoid aliasing

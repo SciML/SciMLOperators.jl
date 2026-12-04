@@ -9,9 +9,10 @@ using DocStringExtensions: DocStringExtensions, FIELDS, SIGNATURES, TYPEDEF
 using PrecompileTools: @compile_workload, @setup_workload
 using SciMLPublic: @public
 
-using LinearAlgebra: LinearAlgebra, Adjoint, Bidiagonal, Factorization, I,
-    Transpose, UniformScaling, axpby!, axpy!, ishermitian,
-    isposdef, issuccess, issymmetric, lu, opnorm
+using LinearAlgebra: LinearAlgebra, Adjoint, Bidiagonal, Factorization, Hermitian, I,
+    LowerTriangular, SymTridiagonal, Symmetric, Transpose, Tridiagonal, UniformScaling,
+    UnitLowerTriangular, UnitUpperTriangular, UpperTriangular, axpby!, axpy!,
+    ishermitian, isposdef, issuccess, issymmetric, lu, opnorm
 
 import ArrayInterface
 # MacroTools dependency removed - using explicit method forwarding instead

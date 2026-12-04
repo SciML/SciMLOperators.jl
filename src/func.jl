@@ -548,6 +548,12 @@ function update_coefficients!(L::FunctionOperator, u, p, t; kwargs...)
     return nothing
 end
 
+# `update_coefficients!` assigns `u`, `p` and `t` into fields of fixed type.
+function _inplace_updatable(L::FunctionOperator, u, p, t)
+    (u isa typeof(L.u) && p isa typeof(L.p) && t isa typeof(L.t)) || return false
+    return isconstant(L) || all(op -> _inplace_updatable(op, u, p, t), getops(L))
+end
+
 function iscached(L::FunctionOperator)
     # L.traits.ifcache ? !isnothing(L.cache) : !L.traits.ifcache
     return L.cache !== nothing
