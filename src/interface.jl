@@ -153,18 +153,6 @@ function update_coefficients!(L::AbstractSciMLOperator, u, p, t; kwargs...)
     return nothing
 end
 
-# Whether `update_coefficients!(L, u, p, t)` can update every coefficient in place.
-_inplace_updatable(L, u, p, t) = true
-function _inplace_updatable(L::AbstractSciMLOperator, u, p, t)
-    ops = getops(L)
-    isempty(ops) || return all(op -> _inplace_updatable(op, u, p, t), ops)
-    isconstant(L) && return true
-    # A stateful leaf may implement only the out-of-place `update_coefficients`.
-    method = which(update_coefficients!, Tuple{typeof(L), typeof(u), typeof(p), typeof(t)})
-    return method.sig !==
-        Tuple{typeof(update_coefficients!), AbstractSciMLOperator, Any, Any, Any}
-end
-
 ###
 # operator evaluation interface
 ###

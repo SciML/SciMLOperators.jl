@@ -369,20 +369,9 @@ has_adjoint(L::TensorSumOperator) = all(has_adjoint, L.ops)
 has_mul(L::TensorSumOperator) = all(has_mul, L.ops)
 has_mul!(L::TensorSumOperator) = all(has_mul!, L.ops)
 
-# `ops` and `products` must share the cached operands, so that updating the leaves of
-# `products` in place also updates `ops`. Building `products` reassociates product nodes.
 function cache_internals(L::TensorSumOperator, v::AbstractVecOrMat)
-    outer, inner = L.ops
-    no, ni = size(outer, 2), size(inner, 2)
-    k = size(v, 2)
-
-    outer = _cache_operands(outer, reshape(v, (no, ni * k)))
-    inner = _cache_operands(inner, reshape(v, (ni, no * k)))
-    products = (
-        TensorProductOperator(outer, IdentityOperator(ni)),
-        TensorProductOperator(IdentityOperator(no), inner),
-    )
-    return TensorSumOperator((outer, inner), map(op -> _cache_product_nodes(op, v), products))
+    products = map(op -> cache_operator(op, v), L.products)
+    return TensorSumOperator(L.ops, products)
 end
 
 function Base.:*(L::TensorSumOperator, v::AbstractVecOrMat)
@@ -412,16 +401,10 @@ function (L::TensorSumOperator)(v::AbstractVecOrMat, u, p, t; kwargs...)
     return L * v
 end
 
-function _update_coefficients_iip(L::TensorSumOperator, u, p, t; kwargs...)
-    _inplace_updatable(L, u, p, t) || return update_coefficients(L, u, p, t; kwargs...)
-    update_coefficients!(L, u, p, t; kwargs...)
-    return L
-end
-
 function (L::TensorSumOperator)(
         w::AbstractVecOrMat, v::AbstractVecOrMat, u, p, t; kwargs...
     )
-    L = _update_coefficients_iip(L, u, p, t; kwargs...)
+    L = update_coefficients(L, u, p, t; kwargs...)
     L = cache_operator(L, v)
     return mul!(w, L, v)
 end
@@ -429,7 +412,7 @@ end
 function (L::TensorSumOperator)(
         w::AbstractVecOrMat, v::AbstractVecOrMat, u, p, t, α, β; kwargs...
     )
-    L = _update_coefficients_iip(L, u, p, t; kwargs...)
+    L = update_coefficients(L, u, p, t; kwargs...)
     L = cache_operator(L, v)
     return mul!(w, L, v, α, β)
 end
@@ -541,10 +524,6 @@ function cache_internals(L::TensorProductOperator, v::AbstractVecOrMat)
         L = cache_self(L, v)
     end
 
-    return _cache_factors(cache_operator, L, v)
-end
-
-function _cache_factors(cache_factor, L::TensorProductOperator, v::AbstractVecOrMat)
     outer, inner = L.ops
 
     mi, ni = size(inner)
@@ -554,22 +533,9 @@ function _cache_factors(cache_factor, L::TensorProductOperator, v::AbstractVecOr
     vinner = reshape(v, (ni, no * k))
     vouter = reshape(@view(v[1:(no * mi * k)]), (no, mi * k))
 
-    @reset L.ops[2] = cache_factor(inner, vinner)
-    @reset L.ops[1] = cache_factor(outer, vouter)
+    @reset L.ops[2] = cache_operator(inner, vinner)
+    @reset L.ops[1] = cache_operator(outer, vouter)
     return L
-end
-
-# Cache everything below the product nodes, leaving the nodes themselves without scratch.
-_cache_operands(L, v) = cache_operator(L, v)
-function _cache_operands(L::TensorProductOperator, v::AbstractVecOrMat)
-    return _cache_factors(_cache_operands, TensorProductOperator(L.ops, nothing), v)
-end
-
-# Allocate scratch for uncached product nodes only; other operators are reused as is.
-_cache_product_nodes(L, v) = L
-function _cache_product_nodes(L::TensorProductOperator, v::AbstractVecOrMat)
-    isnothing(L.cache) || return L
-    return _cache_factors(_cache_product_nodes, cache_self(L, v), v)
 end
 
 function LinearAlgebra.mul!(

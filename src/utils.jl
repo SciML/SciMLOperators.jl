@@ -75,30 +75,6 @@ end
 isnothingfunc(f::FilterKwargs) = isnothingfunc(f.f)
 isnothingfunc(f::Nothing) = true
 isnothingfunc(f) = false
-
-# Whether `copyto!(A, B)` accepts an arbitrary matrix `B` of matching structure.
-# `ArrayInterface.ismutable` does not look through every wrapper to its storage.
-_can_copyto_array(A) = ArrayInterface.ismutable(A)
-_can_copyto_array(A::Diagonal) = _can_copyto_array(A.diag)
-function _can_copyto_array(A::Union{Bidiagonal, SymTridiagonal})
-    return _can_copyto_array(A.dv) && _can_copyto_array(A.ev)
-end
-function _can_copyto_array(A::Tridiagonal)
-    return all(_can_copyto_array, (A.dl, A.d, A.du))
-end
-function _can_copyto_array(
-        A::Union{Adjoint, Transpose, UpperTriangular, LowerTriangular, SubArray}
-    )
-    return _can_copyto_array(parent(A))
-end
-const _PartialSetindexMatrix = Union{
-    Symmetric, Hermitian, UnitUpperTriangular, UnitLowerTriangular,
-}
-_can_copyto_array(::_PartialSetindexMatrix) = false
-
-# `copyto!` from the same kind of wrapper still works on these, given writable storage.
-_can_update_storage(A) = _can_copyto_array(A)
-_can_update_storage(A::_PartialSetindexMatrix) = _can_copyto_array(parent(A))
 #
 
 _unwrap_val(x) = x

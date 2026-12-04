@@ -694,6 +694,34 @@ end
     @test convert(Number, L.ops[1].λ) == t
 end
 
+@testset "ComposedOperator shared coefficient matrix" begin
+    function shared_composition(v)
+        M = Matrix{Float64}(I, 2, 2)
+        update_count = Ref(0)
+        function setcoef!(A, u, p, t)
+            update_count[] += 1
+            A[1, 1] = A[2, 2] = t
+            return nothing
+        end
+        A = MatrixOperator(M; update_func! = setcoef!)
+        B = MatrixOperator(M)
+        return cache_operator(A * B, v), update_count
+    end
+
+    v = [1.0, 2.0]
+    L, update_count = shared_composition(v)
+    w = copy(v)
+    L(w, v, v, nothing, 2.0)
+    @test w == [4.0, 8.0]
+    @test update_count[] == 1
+
+    Ls, scaled_update_count = shared_composition(v)
+    ws = copy(v)
+    Ls(ws, v, v, nothing, 2.0, 0.5, 0.25)
+    @test ws == [2.25, 4.5]
+    @test scaled_update_count[] == 1
+end
+
 @testset "update_coefficients type stability" begin
     u = rand(N)
     p = nothing

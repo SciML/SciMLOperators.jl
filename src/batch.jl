@@ -53,7 +53,7 @@ function Base.conj(L::BatchedDiagonalOperator) # TODO - test this thoroughly
         update_func! = if isreal(L)
         L.update_func, L.update_func!
     else
-        uf = isnothingfunc(L.update_func) ? nothing :
+        uf = L.update_func === nothing ? nothing :
             (
                 L, u, p, t; kwargs...,
             ) -> conj(
@@ -65,7 +65,7 @@ function Base.conj(L::BatchedDiagonalOperator) # TODO - test this thoroughly
                     kwargs...
                 )
             )
-        uf! = isnothingfunc(L.update_func!) ? nothing :
+        uf! = L.update_func! === nothing ? nothing :
             (
                 L, u, p, t; kwargs...,
             ) -> begin
@@ -112,7 +112,7 @@ function update_coefficients!(L::BatchedDiagonalOperator, u, p, t; kwargs...)
     if !isnothingfunc(L.update_func!)
         L.update_func!(L.diag, u, p, t; kwargs...)
     elseif !isnothingfunc(L.update_func)
-        if !_can_update_storage(L.diag)
+        if !ArrayInterface.ismutable(L.diag)
             msg = """`update_coefficients!` cannot update a `BatchedDiagonalOperator`
             holding an immutable diagonal ($(typeof(L.diag))) through an
             out-of-place `update_func`. Use `update_coefficients(L, u, p, t)`
@@ -122,11 +122,6 @@ function update_coefficients!(L::BatchedDiagonalOperator, u, p, t; kwargs...)
         copyto!(L.diag, L.update_func(L.diag, u, p, t; kwargs...))
     end
     return nothing
-end
-
-function _inplace_updatable(L::BatchedDiagonalOperator, u, p, t)
-    return isnothingfunc(L.update_func) || !isnothingfunc(L.update_func!) ||
-        _can_copyto_array(L.diag)
 end
 
 getops(L::BatchedDiagonalOperator) = (L.diag,)

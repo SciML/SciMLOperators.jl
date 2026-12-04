@@ -924,13 +924,10 @@ applied first.
 # Interface Rules
 
 Updates are forwarded to every component. The in-place applications
-`L(w, v, u, p, t)` and `L(w, v, u, p, t, α, β)` update each component exactly
-once, through that component's own in-place call, immediately before it is
-applied (rightmost component first). A custom component used inside a
-composition must therefore update its own coefficients in its in-place call.
-Call `cache_operator` before
-repeated in-place application when intermediate storage is required. The
-composition is linear, convertible, or supports a trait only when all
+`L(w, v, u, p, t)` and `L(w, v, u, p, t, α, β)` call `update_coefficients!`
+once on the composition before applying it with `mul!`. Call `cache_operator`
+before repeated in-place application when intermediate storage is required.
+The composition is linear, convertible, or supports a trait only when all
 components satisfy the corresponding contract.
 """
 struct ComposedOperator{T, O, C} <: AbstractSciMLOperator{T}
@@ -1280,36 +1277,12 @@ function (L::ComposedOperator)(v::AbstractVecOrMat, u, p, t; kwargs...)
 end
 
 # In-place: w is destination, v is action vector, u is update vector
-@generated function (L::ComposedOperator)(
+function (L::ComposedOperator)(
         w::AbstractVecOrMat, v::AbstractVecOrMat, u, p, t; kwargs...
     )
-    N = length(L.parameters[2].parameters)  # Number of operators
-
-    # Generate the operator call expressions in reverse order
-    # vecs conceptually is (w, L.cache[1], L.cache[2], ..., L.cache[N-1], v)
-    # For i in reverse(1:N):
-    #   L.ops[i](vecs[i], vecs[i+1], u, p, t; kwargs...)
-
-    exprs = []
-    for i in N:-1:1
-        if i == N
-            # Last operator: L.ops[N](L.cache[N-1], v, u, p, t; kwargs...)
-            push!(exprs, :(L.ops[$i](L.cache[$(N - 1)], v, u, p, t; kwargs...)))
-        elseif i == 1
-            # First operator: L.ops[1](w, L.cache[1], u, p, t; kwargs...)
-            push!(exprs, :(L.ops[$i](w, L.cache[1], u, p, t; kwargs...)))
-        else
-            # Middle operators: L.ops[i](L.cache[i-1], L.cache[i], u, p, t; kwargs...)
-            push!(exprs, :(L.ops[$i](L.cache[$(i - 1)], L.cache[$i], u, p, t; kwargs...)))
-        end
-    end
-
-    return quote
-        @assert iscached(L) "Cache needs to be set up for ComposedOperator. Call cache_operator(L, u) first."
-
-        $(exprs...)
-        w
-    end
+    @assert iscached(L) "Cache needs to be set up for ComposedOperator. Call cache_operator(L, u) first."
+    update_coefficients!(L, u, p, t; kwargs...)
+    return mul!(w, L, v)
 end
 
 # In-place with scaling: w = α*(L*v) + β*w
@@ -1317,13 +1290,8 @@ function (L::ComposedOperator)(
         w::AbstractVecOrMat, v::AbstractVecOrMat, u, p, t, α, β; kwargs...
     )
     @assert iscached(L) "Cache needs to be set up for ComposedOperator. Call cache_operator(L, u) first."
-
-    cache = L.cache[end]
-    copy!(cache, w)
-
-    L(w, v, u, p, t; kwargs...)
-    lmul!(α, w)
-    return axpy!(β, cache, w)
+    update_coefficients!(L, u, p, t; kwargs...)
+    return mul!(w, L, v, α, β)
 end
 
 """
