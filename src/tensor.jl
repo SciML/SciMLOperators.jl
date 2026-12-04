@@ -401,19 +401,20 @@ function (L::TensorSumOperator)(v::AbstractVecOrMat, u, p, t; kwargs...)
     return L * v
 end
 
+_prepare_composed_factor(L::TensorSumOperator, v, u, p, t, kwargs) =
+    _prepare_replacement(L, v, u, p, t, kwargs)
+
 function (L::TensorSumOperator)(
         w::AbstractVecOrMat, v::AbstractVecOrMat, u, p, t; kwargs...
     )
-    L = update_coefficients(L, u, p, t; kwargs...)
-    L = cache_operator(L, v)
+    L = _prepare_replacement(L, v, u, p, t, kwargs)
     return mul!(w, L, v)
 end
 
 function (L::TensorSumOperator)(
         w::AbstractVecOrMat, v::AbstractVecOrMat, u, p, t, α, β; kwargs...
     )
-    L = update_coefficients(L, u, p, t; kwargs...)
-    L = cache_operator(L, v)
+    L = _prepare_replacement(L, v, u, p, t, kwargs)
     return mul!(w, L, v, α, β)
 end
 

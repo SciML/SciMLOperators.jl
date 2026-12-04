@@ -12,7 +12,7 @@ using SciMLOperators: IdentityOperator,
     TransposedOperator,
     InvertedOperator, AbstractAdjointVecOrMat,
     AbstractTransposedVecOrMat, getops,
-    cache_operator
+    cache_operator, AbstractSciMLOperator
 
 Random.seed!(0)
 N = 8
@@ -720,6 +720,73 @@ end
     Ls(ws, v, v, nothing, 2.0, 0.5, 0.25)
     @test ws == [2.25, 4.5]
     @test scaled_update_count[] == 1
+end
+
+struct TimeDiagonal <: AbstractSciMLOperator{Float64}
+    D::Diagonal{Float64, Vector{Float64}}
+    updates::Base.RefValue{Int}
+end
+
+Base.size(::TimeDiagonal) = (2, 2)
+Base.:*(L::TimeDiagonal, v::AbstractVecOrMat) = L.D * v
+LinearAlgebra.mul!(w::AbstractVecOrMat, L::TimeDiagonal, v::AbstractVecOrMat) =
+    mul!(w, L.D, v)
+LinearAlgebra.mul!(w::AbstractVecOrMat, L::TimeDiagonal, v::AbstractVecOrMat, α, β) =
+    mul!(w, L.D, v, α, β)
+SciMLOperators.isconstant(::TimeDiagonal) = false
+
+function SciMLOperators.update_coefficients(L::TimeDiagonal, u, p, t; rate = 2.0, kwargs...)
+    L.updates[] += 1
+    return TimeDiagonal(Diagonal([t, rate * t]), L.updates)
+end
+
+struct CallableTimeDiagonal <: AbstractSciMLOperator{Float64}
+    L::TimeDiagonal
+end
+
+Base.size(L::CallableTimeDiagonal) = size(L.L)
+SciMLOperators.isconstant(::CallableTimeDiagonal) = false
+
+function (L::CallableTimeDiagonal)(w, v, u, p, t, α = true, β = false; kwargs...)
+    return mul!(w, update_coefficients(L.L, u, p, t; kwargs...), v, α, β)
+end
+
+@testset "ComposedOperator replacement coefficient updates" begin
+    updates = Ref(0)
+    D = TimeDiagonal(Diagonal([1.0, 2.0]), updates)
+    S = kronsum(Matrix{Float64}(I, 2, 2), D)
+    M = MatrixOperator(2 * Matrix{Float64}(I, 4, 4))
+    M2 = MatrixOperator(2 * Matrix{Float64}(I, 2, 2))
+
+    for (name, factor, matrix, diag) in (
+            ("Kronecker sum", S, M, [4.0, 10.0, 4.0, 10.0]),
+            ("added Kronecker sum", S + M, M, [6.0, 12.0, 6.0, 12.0]),
+            ("scaled Kronecker sum", 2S, M, [8.0, 20.0, 8.0, 20.0]),
+            ("replacement-only factor", D, M2, [3.0, 9.0]),
+            ("added callable factor", CallableTimeDiagonal(D) + M2, M2, [5.0, 11.0]),
+            ("zero-scaled callable factor", ScalarOperator(0.0) * CallableTimeDiagonal(D), M2, zeros(2)),
+        )
+        @testset "$name" begin
+            v = collect(1.0:length(diag))
+            expected = 2 .* diag .* v
+            for (side, op) in (("left", factor * matrix), ("right", matrix * factor))
+                @testset "$side" begin
+                    L = cache_operator(op, v)
+                    w = copy(v)
+                    updates[] = 0
+                    L(w, v, v, nothing, 3.0; rate = 3.0)
+                    @test w == expected
+                    @test updates[] == 1
+
+                    copyto!(w, v)
+                    updates[] = 0
+                    L(w, v, v, nothing, 3.0, 0.5, 0.25; rate = 3.0)
+                    @test w == 0.5 .* expected + 0.25 .* v
+                    @test updates[] == 1
+                end
+            end
+        end
+    end
 end
 
 @testset "update_coefficients type stability" begin
