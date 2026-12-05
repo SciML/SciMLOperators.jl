@@ -541,6 +541,25 @@ has_mul!(L::AbstractSciMLOperator) = true # mul!(du, L, u)
 """
 $SIGNATURES
 
+Check if `mul!(v, u, L)` and `mul!(v, u, L, α, β)`, which compute ``v = uL`` and
+``v = αuL + βv``, multiply by `L` from the right directly. Otherwise they multiply from
+the left by `L'` or `transpose(L)`.
+
+# Arguments
+
+  - `L`: Operator to inspect.
+
+# Returns
+
+`true` only when both methods are defined for all compatible `u` and `v`, plain or
+wrapped as adjoints or transposes. This holds for `MatrixOperator`, `IdentityOperator`
+and `NullOperator`, and for the adjoints, transposes, scalings, sums and products of
+operators for which it holds.
+"""
+has_right_mul!(L::AbstractSciMLOperator) = false # mul!(dv, v, L)
+"""
+$SIGNATURES
+
 Check if `L \\ v` is defined for `AbstractArray` `v` of appropriate size.
 
 # Arguments
@@ -863,10 +882,11 @@ function LinearAlgebra.mul!(
         α,
         β
     )
-    if !isconvertible(L)
-        @warn """using convert-based fallback in mul!."""
-    end
-    return mul!(v, concretize(L), u, α, β)
+    has_concretization(L) && return mul!(v, concretize(L), u, α, β)
+    # Without a matrix, through the three-argument mul! of L
+    w = similar(v, size(v))
+    mul!(w, L, u)
+    return iszero(β) ? (v .= α .* w) : (v .= α .* w .+ β .* v)
 end
 
 #

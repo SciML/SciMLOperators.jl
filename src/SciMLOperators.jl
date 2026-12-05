@@ -69,6 +69,9 @@ A concrete subtype must implement `size(L) -> (m, n)`, `*(L, v)`, and
 leading size is `n`, and the in-place method must return `w` after writing the
 result. The scaling form `mul!(w, L, v, α, β)` is required when
 `has_mul!(L) == true`; it must compute ``w \\leftarrow α(Lv) + βw``.
+Multiplication from the right, `mul!(v, u, L)` and `mul!(v, u, L, α, β)`, goes
+through `L'` or `transpose(L)` unless the operator defines it and declares
+`has_right_mul!(L) == true`.
 
 `has_mul(L)`, `has_mul!(L)`, `has_ldiv(L)`, and `has_ldiv!(L)` are promises,
 not capability probes: return `true` only when the corresponding operation is
@@ -397,6 +400,7 @@ export update_coefficients!,
     has_exp,
     has_mul,
     has_mul!,
+    has_right_mul!,
     has_ldiv,
     has_ldiv!,
     has_concretization,
