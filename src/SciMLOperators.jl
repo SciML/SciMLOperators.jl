@@ -363,6 +363,19 @@ include("batch.jl")
 include("func.jl")
 include("tensor.jl")
 include("woperator.jl")
+
+function _prepare_composed_factor(
+        L::Union{
+            IdentityOperator, NullOperator, MatrixOperator, BatchedDiagonalOperator,
+            AffineOperator, InvertibleOperator, InvertedOperator, FunctionOperator,
+            AdjointOperator, TransposedOperator, BlockDiagonalOperator,
+            TensorProductOperator, WOperator, StaticWOperator,
+        },
+        v, u, p, t, kwargs
+    )
+    return _prepare_composed_inplace(L, u, p, t, kwargs)
+end
+
 include("adapt.jl")
 include("precompile.jl")
 

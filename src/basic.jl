@@ -923,9 +923,14 @@ applied first.
 
 # Interface Rules
 
-Updates are forwarded to every component. Call `cache_operator` before
-repeated in-place application when intermediate storage is required. The
-composition is linear, convertible, or supports a trait only when all
+The in-place applications `L(w, v, u, p, t)` and
+`L(w, v, u, p, t, α, β)` prepare each component once before multiplication.
+Components with separable in-place updates are updated in place. Components
+with replacement updates, such as Kronecker sums, are applied using the
+updated operator. A component that combines updating and application in its
+callable performs both when reached in the product. Call `cache_operator`
+before repeated in-place application when intermediate storage is required.
+The composition is linear, convertible, or supports a trait only when all
 components satisfy the corresponding contract.
 """
 struct ComposedOperator{T, O, C} <: AbstractSciMLOperator{T}
@@ -1274,53 +1279,81 @@ function (L::ComposedOperator)(v::AbstractVecOrMat, u, p, t; kwargs...)
     return result
 end
 
-# In-place: w is destination, v is action vector, u is update vector
-@generated function (L::ComposedOperator)(
-        w::AbstractVecOrMat, v::AbstractVecOrMat, u, p, t; kwargs...
-    )
-    N = length(L.parameters[2].parameters)  # Number of operators
+struct _ComposedCallable{T, O, F} <: AbstractSciMLOperator{T}
+    op::O
+    apply!::F
+end
 
-    # Generate the operator call expressions in reverse order
-    # vecs conceptually is (w, L.cache[1], L.cache[2], ..., L.cache[N-1], v)
-    # For i in reverse(1:N):
-    #   L.ops[i](vecs[i], vecs[i+1], u, p, t; kwargs...)
+_ComposedCallable(op::AbstractSciMLOperator{T}, apply!) where {T} =
+    _ComposedCallable{T, typeof(op), typeof(apply!)}(op, apply!)
 
-    exprs = []
-    for i in N:-1:1
-        if i == N
-            # Last operator: L.ops[N](L.cache[N-1], v, u, p, t; kwargs...)
-            push!(exprs, :(L.ops[$i](L.cache[$(N - 1)], v, u, p, t; kwargs...)))
-        elseif i == 1
-            # First operator: L.ops[1](w, L.cache[1], u, p, t; kwargs...)
-            push!(exprs, :(L.ops[$i](w, L.cache[1], u, p, t; kwargs...)))
-        else
-            # Middle operators: L.ops[i](L.cache[i-1], L.cache[i], u, p, t; kwargs...)
-            push!(exprs, :(L.ops[$i](L.cache[$(i - 1)], L.cache[$i], u, p, t; kwargs...)))
+Base.size(L::_ComposedCallable) = size(L.op)
+
+LinearAlgebra.mul!(w::AbstractVecOrMat, L::_ComposedCallable, v::AbstractVecOrMat) =
+    L.apply!(w, v)
+LinearAlgebra.mul!(w::AbstractVecOrMat, L::_ComposedCallable, v::AbstractVecOrMat, α, β) =
+    L.apply!(w, v, α, β)
+
+function _prepare_composed_inplace(L, u, p, t, kwargs)
+    update_coefficients!(L, u, p, t; kwargs...)
+    return L
+end
+
+function _prepare_replacement(L, v, u, p, t, kwargs)
+    return cache_operator(update_coefficients(L, u, p, t; kwargs...), v)
+end
+
+function _prepare_composed_factor(L, v, u, p, t, kwargs)
+    if has_mul!(L)
+        signature = Tuple{typeof(L), typeof(u), typeof(p), typeof(t)}
+        if which(update_coefficients!, signature) !==
+                which(update_coefficients!, Tuple{AbstractSciMLOperator, Any, Any, Any})
+            return _prepare_composed_inplace(L, u, p, t, kwargs)
+        elseif which(update_coefficients, signature) !== which(update_coefficients, NTuple{4, Any})
+            return _prepare_replacement(L, v, u, p, t, kwargs)
         end
     end
+    return _ComposedCallable(L, (w, v, args...) -> L(w, v, u, p, t, args...; kwargs...))
+end
 
-    return quote
-        update_coefficients!(L, u, p, t; kwargs...)
-        @assert iscached(L) "Cache needs to be set up for ComposedOperator. Call cache_operator(L, u) first."
-
-        $(exprs...)
-        w
+function _prepare_composed_factor(L::ScaledOperator, v, u, p, t, kwargs)
+    inner = _prepare_composed_factor(L.L, v, u, p, t, kwargs)
+    update_coefficients!(L.λ, u, p, t; kwargs...)
+    inner === L.L && return L
+    # A deferred callable still needs to update its coefficients at zero scale.
+    function apply!(w, v, α = true, β = false)
+        return mul!(w, inner, v, convert(Number, L.λ * α), β)
     end
+    return _ComposedCallable(L, apply!)
+end
+
+function _prepare_composed_factor(L::AddedOperator, v, u, p, t, kwargs)
+    ops = map(op -> _prepare_composed_factor(op, v, u, p, t, kwargs), L.ops)
+    return ops === L.ops ? L : AddedOperator(ops)
+end
+
+function _prepare_composed_factor(L::ComposedOperator, v, u, p, t, kwargs)
+    N = length(L.ops)
+    ops = ntuple(Val(N)) do i
+        _prepare_composed_factor(L.ops[i], i == N ? v : L.cache[i], u, p, t, kwargs)
+    end
+    return ops === L.ops ? L : ComposedOperator(ops, L.cache)
+end
+
+# In-place: w is destination, v is action vector, u is update vector
+function (L::ComposedOperator)(
+        w::AbstractVecOrMat, v::AbstractVecOrMat, u, p, t; kwargs...
+    )
+    @assert iscached(L) "Cache needs to be set up for ComposedOperator. Call cache_operator(L, u) first."
+    return mul!(w, _prepare_composed_factor(L, v, u, p, t, kwargs), v)
 end
 
 # In-place with scaling: w = α*(L*v) + β*w
 function (L::ComposedOperator)(
         w::AbstractVecOrMat, v::AbstractVecOrMat, u, p, t, α, β; kwargs...
     )
-    update_coefficients!(L, u, p, t; kwargs...)
     @assert iscached(L) "Cache needs to be set up for ComposedOperator. Call cache_operator(L, u) first."
-
-    cache = L.cache[end]
-    copy!(cache, w)
-
-    L(w, v, u, p, t; kwargs...)
-    lmul!(α, w)
-    return axpy!(β, cache, w)
+    return mul!(w, _prepare_composed_factor(L, v, u, p, t, kwargs), v, α, β)
 end
 
 """
