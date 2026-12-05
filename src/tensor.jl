@@ -531,7 +531,14 @@ function cache_internals(L::TensorProductOperator, v::AbstractVecOrMat)
     k = size(v, 2)
 
     vinner = reshape(v, (ni, no * k))
-    vouter = reshape(@view(v[1:(no * mi * k)]), (no, mi * k))
+    # `outer` acts on the `(no, mi * k)` intermediate. When `inner` is square or wide it
+    # fits inside `v`, so a view is enough. When `inner` is tall (`mi > ni`) it has more
+    # entries than `v`, so it has to be allocated.
+    vouter = if mi <= ni
+        reshape(@view(v[1:(no * mi * k)]), (no, mi * k))
+    else
+        fill!(similar(v, (no, mi * k)), zero(eltype(v)))
+    end
 
     @reset L.ops[2] = cache_operator(inner, vinner)
     @reset L.ops[1] = cache_operator(outer, vouter)
