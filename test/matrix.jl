@@ -843,6 +843,32 @@ end
     end
 end
 
+function kronsum_inplace_bytes(op, w, v)
+    op(w, v, v, nothing, 0.0)
+    return @allocated op(w, v, v, nothing, 0.0)
+end
+
+@testset "TensorProductOperator cache setup, square and wide inner factor" begin
+    # A callable `kronsum` rebuilds its product caches on every in-place call, so cache
+    # setup must not allocate input-sized buffers when the inner factor is not tall.
+    n = 32
+    D = spdiagm(-1 => ones(n - 1), 0 => fill(-2.0, n), 1 => ones(n - 1))
+    Id = sparse(I, n, n)
+    op = kronsum(D, D)
+    v = rand(n * n)
+    w = zeros(n * n)
+    bytes = kronsum_inplace_bytes(op, w, v)
+    @test w ≈ (kron(D, Id) + kron(Id, D)) * v
+    @test bytes < 2 * sizeof(Float64) * n^2
+
+    # No scratch is needed here, so setup must not require `zero(eltype(v))`.
+    op = TensorProductOperator(IdentityOperator(2), Diagonal([2.0, 3.0]))
+    v = Any[1.0, 2.0, 3.0, 4.0]
+    w = zeros(4)
+    mul!(w, cache_operator(op, v), v)
+    @test w ≈ [2.0, 6.0, 6.0, 12.0]
+end
+
 @testset "TensorProductOperator non-isbits cache_operator ($T)" for T in (
         BigFloat, ComplexF32,
     )
