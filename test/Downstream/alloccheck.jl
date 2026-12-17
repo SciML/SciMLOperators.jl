@@ -4,7 +4,8 @@ using SciMLOperators: IdentityOperator,
     ScaledOperator,
     AddedOperator,
     ComposedOperator,
-    cache_operator
+    cache_operator,
+    _has_single_composed_update
 
 function apply_op!(H, w, v, u, p, t, args::Vararg{Any, N}) where {N}
     H(w, v, u, p, t, args...)
@@ -31,6 +32,21 @@ function test_custom_composition(L, w, v, args::Vararg{Any, N}) where {N}
     @test (@allocated apply_op!(L, w, v, v, nothing, 2.0, args...)) == 0
     @test w == (isempty(args) ? 8v : 4.25v)
     return nothing
+end
+
+function count_updates!(L, w, v, u, p, t, count, args::Vararg{Any, N}) where {N}
+    count[] = 0
+    L(w, v, u, p, t, args...)
+    return count[]
+end
+
+function cached_call_allocations(L, w, v, u, p, t)
+    L(w, v, u, p, t)
+    update_coefficients!(L, u, p, t)
+    update = @allocated update_coefficients!(L, u, p, t)
+    call = @allocated L(w, v, u, p, t)
+    eligible = @allocations _has_single_composed_update(L)
+    return (; update, call, eligible)
 end
 
 @testset "Allocations Check" begin
@@ -148,6 +164,39 @@ end
         L = cache_operator(A * B * C, v)
         test_custom_composition(L, copy(v), v)
         test_custom_composition(L, copy(v), v, 0.5, 0.25)
+    end
+
+    @testset "Wide composition update eligibility" begin
+        N = 32
+        n = 40
+        count = Ref(0)
+        A = MatrixOperator(Diagonal(ones(N)); update_func! = (D, u, p, t) -> begin
+            count[] += 1
+            fill!(D.diag, t)
+        end)
+        B = MatrixOperator(Diagonal(fill(1.01, N)))
+        ops = (A, ntuple(_ -> B, n - 1)...)
+        v = ones(N)
+        w = zeros(N)
+        u = v
+        p = nothing
+        t = 2.0
+
+        product = cache_operator(ComposedOperator(ops...), v)
+        sum_in_product = cache_operator(B * reduce(+, ops), v)
+        cases = (
+            (product, t * 1.01^(n - 1) .* v),
+            (sum_in_product, 1.01 * (t + (n - 1) * 1.01) .* v),
+        )
+
+        for (L, exact) in cases, args in ((), (0.5, 0.25))
+            fill!(w, 0)
+            @test count_updates!(L, w, v, u, p, t, count, args...) == 1
+            @test w ≈ (isempty(args) ? exact : first(args) * exact)
+            allocations = cached_call_allocations(L, w, v, u, p, t)
+            @test allocations.eligible == 0
+            @test allocations.call <= allocations.update
+        end
     end
 
     # Test accepted_kwargs allocations (PR #313)

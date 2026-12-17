@@ -1336,7 +1336,10 @@ _active_update_count(L::MatrixOperator) = Int(!isconstant(L))
 _active_update_count(L::ScaledOperator) =
     Int(!isconstant(L.λ)) + _active_update_count(L.L)
 _active_update_count(L::Union{AddedOperator, ComposedOperator}) =
-    sum(_active_update_count, L.ops)
+    _active_update_count(L.ops)
+_active_update_count(::Tuple{}) = 0
+@inline _active_update_count(ops::Tuple) =
+    _active_update_count(first(ops)) + _active_update_count(Base.tail(ops))
 
 # Two update callbacks may share coefficient storage, so each must run right before its factor.
 _has_single_composed_update(L) =
