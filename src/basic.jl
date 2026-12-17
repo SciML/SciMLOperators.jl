@@ -1324,12 +1324,20 @@ function (L::ComposedOperator)(v::AbstractVecOrMat, u, p, t; kwargs...)
     return result
 end
 
+@generated function _all_composed_children(predicate, ops::Tuple)
+    checks = [:(predicate(ops[$i]) || return false) for i in 1:fieldcount(ops)]
+    return quote
+        $(checks...)
+        true
+    end
+end
+
 _has_separable_composed_update(L) = false
 _has_separable_composed_update(::Union{IdentityOperator, NullOperator, MatrixOperator}) = true
 _has_separable_composed_update(L::ScaledOperator) =
     L.λ isa ScalarOperator && _has_separable_composed_update(L.L)
 _has_separable_composed_update(L::Union{AddedOperator, ComposedOperator}) =
-    all(_has_separable_composed_update, L.ops)
+    _all_composed_children(_has_separable_composed_update, L.ops)
 
 _active_update_count(::Union{IdentityOperator, NullOperator}) = 0
 _active_update_count(L::MatrixOperator) = Int(!isconstant(L))
@@ -1345,21 +1353,27 @@ _active_update_count(::Tuple{}) = 0
 _has_single_composed_update(L) =
     _has_separable_composed_update(L) && _active_update_count(L) <= 1
 
+_composed_cache_ready(L) = iscached(L)
+_composed_cache_ready(L::Union{AddedOperator, ScaledOperator}) =
+    _all_composed_children(_composed_cache_ready, getops(L))
+_composed_cache_ready(L::ComposedOperator) =
+    !isnothing(L.cache) & _all_composed_children(_composed_cache_ready, L.ops)
+
 # In-place: w is destination, v is action vector, u is update vector
 function (L::ComposedOperator)(
         w::AbstractVecOrMat, v::AbstractVecOrMat, u, p, t; kwargs...
     )
     if _has_single_composed_update(L)
-        _update_cached_composition!(L, u, p, t; kwargs...)
+        _update_cached_composition!(_composed_cache_ready, L, u, p, t; kwargs...)
         return _apply_current!(L, w, v, u, p, t; kwargs...)
     end
 
     return _apply_composed_fallback!(L, w, v, u, p, t; kwargs...)
 end
 
-function _update_cached_composition!(L::ComposedOperator, u, p, t; kwargs...)
+function _update_cached_composition!(check_cache::F, L::ComposedOperator, u, p, t; kwargs...) where {F}
     update_coefficients!(L, u, p, t; kwargs...)
-    @assert iscached(L) "Cache needs to be set up for ComposedOperator. Call cache_operator(L, u) first."
+    @assert check_cache(L) "Cache needs to be set up for ComposedOperator. Call cache_operator(L, u) first."
     return nothing
 end
 
@@ -1386,7 +1400,7 @@ end
 
 @generated function _apply_composed_fallback!(L::ComposedOperator, w, v, u, p, t; kwargs...)
     return quote
-        _update_cached_composition!(L, u, p, t; kwargs...)
+        _update_cached_composition!(iscached, L, u, p, t; kwargs...)
         $(_composed_call_expr(L, :_apply_composed_fallback!)...)
         w
     end
@@ -1394,7 +1408,6 @@ end
 
 @generated function _apply_current!(L::ComposedOperator, w, v, u, p, t; kwargs...)
     return quote
-        @assert iscached(L) "Cache needs to be set up for ComposedOperator. Call cache_operator(L, u) first."
         $(_composed_call_expr(L, :_apply_current!)...)
         w
     end
@@ -1405,21 +1418,19 @@ function (L::ComposedOperator)(
         w::AbstractVecOrMat, v::AbstractVecOrMat, u, p, t, α, β; kwargs...
     )
     if _has_single_composed_update(L)
-        _update_cached_composition!(L, u, p, t; kwargs...)
+        _update_cached_composition!(_composed_cache_ready, L, u, p, t; kwargs...)
         return _apply_current!(L, w, v, u, p, t, α, β; kwargs...)
     end
     return _apply_composed_fallback!(L, w, v, u, p, t, α, β; kwargs...)
 end
 
 function _apply_composed_fallback!(L::ComposedOperator, w, v, u, p, t, α, β; kwargs...)
-    _update_cached_composition!(L, u, p, t; kwargs...)
+    _update_cached_composition!(iscached, L, u, p, t; kwargs...)
     return _apply_composed_axpby!(_apply_composed_fallback!, L, w, v, u, p, t, α, β; kwargs...)
 end
 
-function _apply_current!(L::ComposedOperator, w, v, u, p, t, α, β; kwargs...)
-    @assert iscached(L) "Cache needs to be set up for ComposedOperator. Call cache_operator(L, u) first."
-    return _apply_composed_axpby!(_apply_current!, L, w, v, u, p, t, α, β; kwargs...)
-end
+_apply_current!(L::ComposedOperator, w, v, u, p, t, α, β; kwargs...) =
+    _apply_composed_axpby!(_apply_current!, L, w, v, u, p, t, α, β; kwargs...)
 
 function _apply_composed_axpby!(apply!::F, L::ComposedOperator, w, v, u, p, t, α, β; kwargs...) where {F}
     cache = L.cache[end]

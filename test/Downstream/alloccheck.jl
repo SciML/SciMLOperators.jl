@@ -40,11 +40,11 @@ function count_updates!(L, w, v, u, p, t, count, args::Vararg{Any, N}) where {N}
     return count[]
 end
 
-function cached_call_allocations(L, w, v, u, p, t)
-    L(w, v, u, p, t)
+function cached_call_allocations(L, w, v, u, p, t, args::Vararg{Any, N}) where {N}
+    L(w, v, u, p, t, args...)
     update_coefficients!(L, u, p, t)
     update = @allocated update_coefficients!(L, u, p, t)
-    call = @allocated L(w, v, u, p, t)
+    call = @allocated L(w, v, u, p, t, args...)
     eligible = @allocations _has_single_composed_update(L)
     return (; update, call, eligible)
 end
@@ -195,7 +195,7 @@ end
             fill!(w, 0)
             @test count_updates!(L, w, v, u, p, t, count, args...) == 1
             @test w ≈ (isempty(args) ? exact : first(args) * exact)
-            allocations = cached_call_allocations(L, w, v, u, p, t)
+            allocations = cached_call_allocations(L, w, v, u, p, t, args...)
             @test allocations.eligible == 0
             # Coverage instrumentation changes the apply kernels' allocations.
             if Base.JLOptions().code_coverage == 0
