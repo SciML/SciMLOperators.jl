@@ -170,10 +170,12 @@ end
         N = 32
         n = 40
         count = Ref(0)
-        A = MatrixOperator(Diagonal(ones(N)); update_func! = (D, u, p, t) -> begin
-            count[] += 1
-            fill!(D.diag, t)
-        end)
+        A = MatrixOperator(
+            Diagonal(ones(N)); update_func! = (D, u, p, t) -> begin
+                count[] += 1
+                fill!(D.diag, t)
+            end
+        )
         B = MatrixOperator(Diagonal(fill(1.01, N)))
         ops = (A, ntuple(_ -> B, n - 1)...)
         v = ones(N)
@@ -195,7 +197,10 @@ end
             @test w ≈ (isempty(args) ? exact : first(args) * exact)
             allocations = cached_call_allocations(L, w, v, u, p, t)
             @test allocations.eligible == 0
-            @test allocations.call <= allocations.update
+            # Coverage instrumentation changes the apply kernels' allocations.
+            if Base.JLOptions().code_coverage == 0
+                @test allocations.call <= allocations.update
+            end
         end
     end
 
