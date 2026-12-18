@@ -349,16 +349,32 @@ end
     return mul!(w, L.A, v, α, β)
 end
 
-# These methods are used when the operator is applied from the right
-# We do this to avoid to fall into generic methods that would be inefficient
-@inline LinearAlgebra.mul!(w::AbstractTransposedVecOrMat, L::MatrixOperator, v::AbstractVecOrMat) = mul!(parent(w), transpose(v), transpose(L.A))
-@inline LinearAlgebra.mul!(
-    w::AbstractTransposedVecOrMat,
-    L::MatrixOperator,
-    v::AbstractVecOrMat,
-    α,
-    β
-) = mul!(parent(w), transpose(v), transpose(L.A), α, β)
+# v = u * L
+has_right_mul!(::MatrixOperator) = true
+@inline LinearAlgebra.mul!(v::AbstractVecOrMat, u::AbstractVecOrMat, L::MatrixOperator) = mul!(v, u, L.A)
+@inline LinearAlgebra.mul!(v::AbstractVecOrMat, u::AbstractVecOrMat, L::MatrixOperator, α, β) = mul!(v, u, L.A, α, β)
+
+# The kernels of array types like `SparseMatrixCSC` do not take a wrapper op(W) as destination,
+# so these methods pass them W instead.
+for (op, Wrap, VType) in ((:transpose, :Transpose, :AbstractTransposedVecOrMat), (:adjoint, :Adjoint, :AbstractAdjointVecOrMat))
+    # For u = op(U) and v = op(V), such as row vectors, compute V = op(L.A) * U
+    @eval function LinearAlgebra.mul!(v::$VType, u::$VType, L::MatrixOperator)
+        mul!(parent(v), $op(L.A), parent(u))
+        return v
+    end
+    @eval function LinearAlgebra.mul!(v::$VType, u::$VType, L::MatrixOperator, α, β)
+        mul!(parent(v), $op(L.A), parent(u), $op(α), $op(β))
+        return v
+    end
+
+    # For a destination w = op(W) with W a matrix, as multiplications from the right pass, compute
+    # W = op(L * v) = op(v) * op(L.A)
+    @eval LinearAlgebra.mul!(w::$Wrap{<:Any, <:AbstractMatrix}, L::MatrixOperator, v::AbstractVecOrMat) = mul!(w, L, v, true, false)
+    @eval function LinearAlgebra.mul!(w::$Wrap{<:Any, <:AbstractMatrix}, L::MatrixOperator, v::AbstractVecOrMat, α, β)
+        mul!(parent(w), $op(v), $op(L.A), $op(α), $op(β))
+        return w
+    end
+end
 
 function LinearAlgebra.ldiv!(w::AbstractVecOrMat, L::MatrixOperator, v::AbstractVecOrMat)
     return ldiv!(w, L.A, v)
