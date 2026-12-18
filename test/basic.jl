@@ -12,7 +12,7 @@ using SciMLOperators: IdentityOperator,
     TransposedOperator,
     InvertedOperator, AbstractAdjointVecOrMat,
     AbstractTransposedVecOrMat, getops,
-    cache_operator
+    cache_operator, AbstractSciMLOperator
 
 Random.seed!(0)
 N = 8
@@ -661,6 +661,309 @@ end
     @test iscached(op)
     u = rand(N)
     @test ldiv!(rand(N), op, u) ≈ op \ u
+end
+
+@testset "ComposedOperator update_func once" begin
+    update_count = Ref(0)
+    λ = ScalarOperator(0.0; update_func = (a, u, p, t) -> (update_count[] += 1; t))
+    A = rand(N, N)
+    B = rand(N, N)
+    L = cache_operator((λ * MatrixOperator(A)) * MatrixOperator(B), zeros(N))
+    u = rand(N)
+    v = rand(N)
+    w = zeros(N)
+    p = nothing
+    t = 1.7
+    α = 2.3
+    β = 0.4
+
+    expected4 = (t * A) * (B * v)
+    update_count[] = 0
+    fill!(w, 0)
+    L(w, v, u, p, t)
+    @test update_count[] == 1
+    @test w ≈ expected4
+    @test convert(Number, L.ops[1].λ) == t
+
+    expected5 = α * expected4 + β * ones(N)
+    update_count[] = 0
+    fill!(w, 1)
+    L(w, v, u, p, t, α, β)
+    @test update_count[] == 1
+    @test w ≈ expected5
+    @test convert(Number, L.ops[1].λ) == t
+end
+
+@testset "ComposedOperator shared coefficient matrix" begin
+    function shared_composition(v)
+        M = Matrix{Float64}(I, 2, 2)
+        update_count = Ref(0)
+        function setcoef!(A, u, p, t)
+            update_count[] += 1
+            A[1, 1] = A[2, 2] = t
+            return nothing
+        end
+        A = MatrixOperator(M; update_func! = setcoef!)
+        B = MatrixOperator(M)
+        return cache_operator(A * B, v), update_count
+    end
+
+    v = [1.0, 2.0]
+    L, update_count = shared_composition(v)
+    w = copy(v)
+    L(w, v, v, nothing, 2.0)
+    @test w == [4.0, 8.0]
+    @test update_count[] == 1
+
+    Ls, scaled_update_count = shared_composition(v)
+    ws = copy(v)
+    Ls(ws, v, v, nothing, 2.0, 0.5, 0.25)
+    @test ws == [2.25, 4.5]
+    @test scaled_update_count[] == 1
+end
+
+struct TimeDiagonal <: AbstractSciMLOperator{Float64}
+    D::Diagonal{Float64, Vector{Float64}}
+    updates::Base.RefValue{Int}
+end
+
+Base.size(::TimeDiagonal) = (2, 2)
+Base.:*(L::TimeDiagonal, v::AbstractVecOrMat) = L.D * v
+LinearAlgebra.mul!(w::AbstractVecOrMat, L::TimeDiagonal, v::AbstractVecOrMat) =
+    mul!(w, L.D, v)
+LinearAlgebra.mul!(w::AbstractVecOrMat, L::TimeDiagonal, v::AbstractVecOrMat, α, β) =
+    mul!(w, L.D, v, α, β)
+SciMLOperators.isconstant(::TimeDiagonal) = false
+
+function SciMLOperators.update_coefficients(L::TimeDiagonal, u, p, t; rate = 2.0, kwargs...)
+    L.updates[] += 1
+    return TimeDiagonal(Diagonal([t, rate * t]), L.updates)
+end
+
+struct CallableTimeDiagonal <: AbstractSciMLOperator{Float64}
+    L::TimeDiagonal
+end
+
+Base.size(L::CallableTimeDiagonal) = size(L.L)
+SciMLOperators.isconstant(::CallableTimeDiagonal) = false
+
+function (L::CallableTimeDiagonal)(w, v, u, p, t, α = true, β = false; kwargs...)
+    return mul!(w, update_coefficients(L.L, u, p, t; kwargs...), v, α, β)
+end
+
+@testset "ComposedOperator replacement coefficient updates" begin
+    updates = Ref(0)
+    D = TimeDiagonal(Diagonal([1.0, 2.0]), updates)
+    S = kronsum(Matrix{Float64}(I, 2, 2), D)
+    M = MatrixOperator(2 * Matrix{Float64}(I, 4, 4))
+    M2 = MatrixOperator(2 * Matrix{Float64}(I, 2, 2))
+
+    for (name, factor, matrix, diag) in (
+            ("Kronecker sum", S, M, [4.0, 10.0, 4.0, 10.0]),
+            ("added Kronecker sum", S + M, M, [6.0, 12.0, 6.0, 12.0]),
+            ("scaled Kronecker sum", 2S, M, [8.0, 20.0, 8.0, 20.0]),
+            ("added callable factor", CallableTimeDiagonal(D) + M2, M2, [5.0, 11.0]),
+            ("zero-scaled callable factor", ScalarOperator(0.0) * CallableTimeDiagonal(D), M2, zeros(2)),
+        )
+        @testset "$name" begin
+            v = collect(1.0:length(diag))
+            expected = 2 .* diag .* v
+            for (side, op) in (("left", factor * matrix), ("right", matrix * factor))
+                @testset "$side" begin
+                    L = cache_operator(op, v)
+                    w = copy(v)
+                    updates[] = 0
+                    L(w, v, v, nothing, 3.0; rate = 3.0)
+                    @test w == expected
+                    @test updates[] == 1
+
+                    copyto!(w, v)
+                    updates[] = 0
+                    L(w, v, v, nothing, 3.0, 0.5, 0.25; rate = 3.0)
+                    @test w == 0.5 .* expected + 0.25 .* v
+                    @test updates[] == 1
+                end
+            end
+        end
+    end
+end
+
+struct RecursiveMatrixFactor{O} <: AbstractSciMLOperator{Float64}
+    op::O
+end
+
+Base.size(L::RecursiveMatrixFactor) = size(L.op)
+SciMLOperators.getops(L::RecursiveMatrixFactor) = (L.op,)
+LinearAlgebra.mul!(w::AbstractVecOrMat, L::RecursiveMatrixFactor, v::AbstractVecOrMat, args...) =
+    mul!(w, L.op, v, args...)
+LinearAlgebra.mul!(w::Adjoint, v::Adjoint, L::RecursiveMatrixFactor, args...) =
+    mul!(w, v, L.op, args...)
+
+@testset "ComposedOperator callable fallback" begin
+    function changing_factor(M, updates)
+        function setcoef!(A, u, p, t)
+            updates[] += 1
+            A[1, 1] = A[2, 2] = t
+            return nothing
+        end
+        return RecursiveMatrixFactor(MatrixOperator(M; update_func! = setcoef!))
+    end
+
+    v = [1.0, 2.0]
+    for left in (true, false), args in ((), (0.5, 0.25))
+        M = Matrix{Float64}(I, 2, 2)
+        A = changing_factor(M, Ref(0))
+        B = MatrixOperator(M)
+        L = cache_operator(left ? A * B : B * A, v)
+        w = copy(v)
+        L(w, v, v, nothing, 2.0, args...)
+        @test w == (isempty(args) ? [4.0, 8.0] : [2.25, 4.5])
+    end
+
+    A = RecursiveMatrixFactor(MatrixOperator(Diagonal([2.0, 3.0])))
+    B = MatrixOperator(Diagonal([1.0, 2.0]))
+    for wrapper in (AdjointOperator, TransposedOperator)
+        D = wrapper(A)
+        for op in (D * B, B * D), args in ((), (0.5, 0.25))
+            L = cache_operator(op, v)
+            w = copy(v)
+            L(w, v, v, nothing, 2.0, args...)
+            @test w == (isempty(args) ? [2.0, 12.0] : [1.25, 6.5])
+        end
+    end
+
+    v = ones(4)
+    for mixed in (false, true), args in ((), (0.5, 0.25))
+        mutations, replacements = Ref(0), Ref(0)
+        A = mixed ? TimeDiagonal(Diagonal(ones(2)), replacements) : Diagonal(ones(2))
+        B = changing_factor(Matrix{Float64}(I, 2, 2), mutations)
+        L = cache_operator(kronsum(A, B) * MatrixOperator(Diagonal(fill(2.0, 4))), v)
+        w = copy(v)
+        L(w, v, v, nothing, 2.0, args...; rate = 1.0)
+        expected = mixed ? 8.0 : 6.0
+        @test w == fill(isempty(args) ? expected : 0.5 * expected + 0.25, 4)
+        @test mutations[] == (isempty(args) ? 1 : 2)
+        @test replacements[] == Int(mixed)
+    end
+end
+
+@testset "ComposedOperator nested callable fallback" begin
+    v = [1.0, 2.0]
+    unit = MatrixOperator(Diagonal(ones(2)))
+    for (wrap, coefficient) in (
+                (identity, 6.0),
+                (op -> 2.0 * op, 12.0),
+                (op -> op + unit, 7.0),
+                (op -> unit + op, 7.0),
+            ), args in ((), (0.5, 0.25))
+        A_coeff = Diagonal(ones(2))
+        B_coeff = Diagonal(ones(2))
+        A = MatrixOperator(
+            A_coeff; update_func! = (M, u, p, t) -> (M.diag .= B_coeff.diag .+ 1)
+        )
+        B = MatrixOperator(B_coeff; update_func! = (M, u, p, t) -> fill!(M.diag, t))
+        function overwrite_shared!(w, v, u, p, t)
+            fill!(B_coeff.diag, 5.0)
+            return copyto!(w, v)
+        end
+        C = FunctionOperator(overwrite_shared!, v, v; u = v, isinplace = true, outofplace = false)
+        L = cache_operator(ComposedOperator(wrap(A * B), C), v)
+        w = copy(v)
+        L(w, v, v, nothing, 2.0, args...)
+        expected = isempty(args) ? coefficient : 0.5 * coefficient + 0.25
+        @test w == expected .* v
+        @test A_coeff.diag == [3.0, 3.0]
+        @test B_coeff.diag == [2.0, 2.0]
+    end
+end
+
+@testset "ComposedOperator multiple coefficient updates" begin
+    v = [1.0, 2.0]
+    function check(L, expected, args; p = nothing, t = 2.0)
+        w = [4.0, 8.0]
+        @test L(w, v, v, p, t, args...) === w
+        @test w == (isempty(args) ? expected : 0.5 .* expected .+ 0.25 .* [4.0, 8.0])
+    end
+    function shared_pair()
+        M = Diagonal(ones(2))
+        A = MatrixOperator(M; update_func! = (M, u, p, t) -> fill!(M.diag, t))
+        B = MatrixOperator(M; update_func! = (M, u, p, t) -> fill!(M.diag, 2t))
+        return A, B
+    end
+
+    @testset "$(isempty(args) ? "4-arg" : "6-arg")" for args in ((), (0.5, 0.25))
+        A, B = shared_pair()
+        check(cache_operator(A * B, v), 8.0 .* v, args)
+
+        A, B = shared_pair()
+        C = MatrixOperator(Diagonal([3.0, 5.0]))
+        check(cache_operator((A + B) * C, v), [18.0, 60.0], args)
+
+        p = (diag = ones(2),)
+        A = MatrixOperator(Diagonal(ones(2)); update_func! = (M, u, p, t) -> (M.diag .= p.diag .+ 1))
+        B = MatrixOperator(
+            Diagonal(ones(2)); update_func! = (M, u, p, t) -> (M.diag .= fill!(p.diag, t))
+        )
+        L = cache_operator(A * B, v)
+        for t in (2.0, 3.0)
+            check(L, (t + 1) * t .* v, args; p, t)
+        end
+    end
+end
+
+@testset "ComposedOperator single update keeps callable kernels" begin
+    @testset "row destination $name" for (name, scalar, coefficient) in (
+                ("plain", nothing, 1.0),
+                ("constant scaled", ScalarOperator(3.0), 3.0),
+                ("updated scaled", ScalarOperator(0.0; update_func = (a, u, p, t) -> t), 2.0),
+            ), args in ((), (0.5, 0.25))
+        A = [1.0 2.0]
+        B = reshape([3.0, 4.0], 2, 1)
+        v = reshape([1.0, 2.0, 3.0], 1, 3)
+        t = 2.0
+        update_count = Ref(0)
+        left = MatrixOperator(copy(A); update_func! = (M, u, p, t) -> (update_count[] += 1; nothing))
+        isnothing(scalar) || (left = scalar * left)
+        L = cache_operator(left * MatrixOperator(B), v)
+        expected = vec(coefficient * (A * B * v))
+        isempty(args) || (expected = 0.5 * expected .+ 0.25 * 4.0)
+        for buffer in (fill(4.0, 3), view(fill(4.0, 4), 1:3))
+            w = transpose(buffer)
+            update_count[] = 0
+            @test L(w, v, v, nothing, t, args...) === w
+            @test buffer == expected
+            if isnothing(scalar) || isconstant(scalar)
+                @test update_count[] == 1
+            end
+        end
+    end
+
+    @testset "zero scaling $(isempty(args) ? "4-arg" : "6-arg")" for args in ((), (0.5, 0.25))
+        A = [1.0 2.0; 3.0 4.0]
+        v = [NaN 1.0; 2.0 3.0]
+        λ = ScalarOperator(1.0; update_func = (a, u, p, t) -> 0.0)
+        M = MatrixOperator(A)
+        L = cache_operator((λ * (M * M)) * M, v)
+        w = fill(4.0, 2, 2)
+        expected = 0.0 .* (A * (A * (A * v)))
+        isempty(args) || (expected = 0.5 .* expected .+ 0.25 .* w)
+        @test L(w, v, v, nothing, 1.0, args...) === w
+        @test isequal(w, expected)
+    end
+
+    @testset "transposed matrix destination" begin
+        rng = MersenneTwister(1)
+        A1, A2, B = (randn(rng, N, N) for _ in 1:3)
+        v = randn(rng, N, K)
+        L = cache_operator((MatrixOperator(A1) + MatrixOperator(A2)) * MatrixOperator(B), v)
+        w = transpose(zeros(K, N))
+        @test L(w, v, v, nothing, 0.0) === w
+        Bv = B * v
+        expected = transpose(zeros(K, N))
+        mul!(expected, A1, Bv)
+        mul!(expected, A2, Bv, true, true)
+        @test w == expected
+    end
 end
 
 @testset "update_coefficients type stability" begin
