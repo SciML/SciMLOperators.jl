@@ -843,6 +843,21 @@ end
     end
 end
 
+@testset "TensorProductOperator cache_operator inference ($label)" for (label, sizes) in (
+        ("square inner", ((2, 2), (3, 3))),
+        ("wide inner", ((2, 2), (2, 3))),
+        ("tall inner", ((2, 2), (3, 2))),
+    )
+    # The outer factor's cache prototype is a view of `v` when the inner factor is square
+    # or wide, and a new array when it is tall. That choice depends on runtime sizes, so
+    # it must not leak into the type of the cached operator.
+    op = TensorProductOperator(map(s -> rand(s...), sizes)...)
+    for v in (rand(size(op, 2)), rand(size(op, 2), K))
+        opc = @inferred cache_operator(op, v)
+        @test iscached(opc)
+    end
+end
+
 function kronsum_inplace_bytes(op, w, v)
     op(w, v, v, nothing, 0.0)
     return @allocated op(w, v, v, nothing, 0.0)
