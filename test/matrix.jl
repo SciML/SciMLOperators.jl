@@ -848,9 +848,7 @@ end
         ("wide inner", ((2, 2), (2, 3))),
         ("tall inner", ((2, 2), (3, 2))),
     )
-    # The outer factor's cache prototype is a view of `v` when the inner factor is square
-    # or wide, and a new array when it is tall. That choice depends on runtime sizes, so
-    # it must not leak into the type of the cached operator.
+    # The outer cache prototype is a view of `v` or a new array, depending on sizes.
     op = TensorProductOperator(map(s -> rand(s...), sizes)...)
     for v in (rand(size(op, 2)), rand(size(op, 2), K))
         opc = @inferred cache_operator(op, v)
@@ -859,9 +857,7 @@ end
 end
 
 @testset "TensorProductOperator, tall inner factor, batched FunctionOperator outer" begin
-    # Matrix factors ignore the cache prototype, so they cannot tell whether the outer
-    # factor was cached for the right shape. A batched `FunctionOperator` sizes its cache
-    # from the prototype, so the wrong one throws or gives a wrong result.
+    # A batched `FunctionOperator`, unlike a matrix, sizes its cache from the prototype.
     A = rand(2, 2)
     B = rand(3, 1)
     f(w, v, u, p, t) = mul!(w, A, v)
