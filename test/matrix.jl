@@ -858,6 +858,34 @@ end
     end
 end
 
+@testset "TensorProductOperator, tall inner factor, batched FunctionOperator outer" begin
+    # Matrix factors ignore the cache prototype, so they cannot tell whether the outer
+    # factor was cached for the right shape. A batched `FunctionOperator` sizes its cache
+    # from the prototype, so the wrong one throws or gives a wrong result.
+    A = rand(2, 2)
+    B = rand(3, 1)
+    f(w, v, u, p, t) = mul!(w, A, v)
+    f(w, v, u, p, t, α, β) = mul!(w, A, v, α, β)
+    outer = FunctionOperator(f, zeros(2, 1), zeros(2, 1); batch = true, islinear = true)
+    op = TensorProductOperator(outer, B)
+    M = kron(A, B)
+    α, β = rand(), rand()
+
+    for v in (rand(size(M, 2)), rand(size(M, 2), K))
+        opc = cache_operator(op, v)
+        @test iscached(opc)
+
+        w = rand(size(M, 1), size(v)[2:end]...)
+        mul!(w, opc, v)
+        @test w ≈ M * v
+
+        w = rand(size(M, 1), size(v)[2:end]...)
+        orig_w = copy(w)
+        mul!(w, opc, v, α, β)
+        @test w ≈ α * (M * v) + β * orig_w
+    end
+end
+
 function kronsum_inplace_bytes(op, w, v)
     op(w, v, v, nothing, 0.0)
     return @allocated op(w, v, v, nothing, 0.0)
