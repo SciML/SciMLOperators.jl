@@ -8,6 +8,7 @@ SparseArrays = "2f01184e-e22b-5df5-ae63-d93ebab69eaf"
 [compat]
 Aqua = "0.8"
 LoopVectorization = "0.12"
+SciMLOperators = "1.30.5"
 SciMLTesting = "2.4"
 SparseArrays = "1.10"
 julia = "1.10"
