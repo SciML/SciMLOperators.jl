@@ -915,6 +915,22 @@ end
         end
     end
 
+    # Plain-vector destination with a single-column MatrixOperator
+    L1 = MatrixOperator(reshape([2.0], 1, 1))
+    u1 = ones(2)
+    v1 = zeros(2)
+    @test mul!(v1, u1, L1) === v1
+    @test v1 == [2.0, 2.0]
+    @test mul!(v1, u1, L1, 2.0, 3.0) === v1
+    @test v1 == [10.0, 10.0]
+    L31 = MatrixOperator(reshape([1.0, 2.0, 3.0], 3, 1))
+    u23 = [1.0 2.0 3.0; 4.0 5.0 6.0]
+    v2 = zeros(2)
+    @test mul!(v2, u23, L31) === v2
+    @test v2 == [14.0, 32.0]
+    @test mul!(v2, u23, L31, 2.0, 3.0) === v2
+    @test v2 == [70.0, 160.0]
+
     # Row vectors reach the sparse kernels, thousands of times faster than the generic ones
     S = MatrixOperator(spdiagm(-1 => rand(4095), 0 => rand(4096), 1 => rand(4095)))
     xs = rand(4096)
@@ -923,6 +939,73 @@ end
         kernel = minimum(@elapsed(mul!(ys, op(S.A), xs, 2.0, 1.0)) for _ in 1:5)
         @test minimum(@elapsed(mul!(op(ys), op(xs), S)) for _ in 1:5) < 10 * kernel
         @test minimum(@elapsed(mul!(op(ys), op(xs), S, 2.0, 1.0)) for _ in 1:5) < 10 * kernel
+    end
+
+    # Wrapped matrix batches preserve the wrapper through ComposedOperator scratch
+    wrapped_allocs3(V, U, L, op) = @allocated mul!(op(V), op(U), L)
+    wrapped_allocs5(V, U, L, α, β, op) = @allocated mul!(op(V), op(U), L, α, β)
+    for (S1, S2, Ur, αr, βr) in (
+            (
+                sprand(512, 448, 0.02),
+                sprand(448, 384, 0.02),
+                rand(512, 32),
+                2.0,
+                3.0,
+            ),
+            (
+                sprand(ComplexF64, 128, 112, 0.05),
+                sprand(ComplexF64, 112, 96, 0.05),
+                rand(ComplexF64, 128, 16),
+                α,
+                β,
+            ),
+        )
+        T = promote_type(eltype(S1), eltype(S2), eltype(Ur))
+        Lr = cache_operator(MatrixOperator(S1) * MatrixOperator(S2), Ur)
+        Vr = fill(one(T), size(S2, 2), size(Ur, 2))
+        tmpr = similar(Ur, T, size(S1, 2), size(Ur, 2))
+        Vref = copy(Vr)
+        for op in (adjoint, transpose)
+            mul!(op(Vr), op(Ur), Lr)
+            mul!(tmpr, op(S1), Ur)
+            mul!(Vref, op(S2), tmpr)
+            @test op(Vr) ≈ op(Vref)
+            @test wrapped_allocs3(Vr, Ur, Lr, op) == 0
+
+            fill!(Vr, one(T))
+            fill!(Vref, one(T))
+            mul!(op(Vr), op(Ur), Lr, αr, βr)
+            mul!(tmpr, op(S1), Ur)
+            mul!(Vref, op(S2), tmpr, op(αr), op(βr))
+            @test op(Vr) ≈ op(Vref)
+            @test wrapped_allocs5(Vr, Ur, Lr, αr, βr, op) == 0
+
+            # Larger batch than the cache was built for still computes the right result
+            Ur_big = rand(T, size(S1, 1), size(Ur, 2) + 8)
+            Vr_big = fill(one(T), size(S2, 2), size(Ur_big, 2))
+            tmp_big = similar(Ur_big, T, size(S1, 2), size(Ur_big, 2))
+            Vref_big = copy(Vr_big)
+            mul!(op(Vr_big), op(Ur_big), Lr, αr, βr)
+            mul!(tmp_big, op(S1), Ur_big)
+            mul!(Vref_big, op(S2), tmp_big, op(αr), op(βr))
+            @test op(Vr_big) ≈ op(Vref_big)
+        end
+    end
+
+    # Two-factor sparse composition on wrapped rectangular batches reaches the sparse kernels
+    SS = cache_operator(S * S, rand(4096, 64))
+    Us = rand(4096, 64)
+    Vs = fill(1.0, 4096, 64)
+    tmps = similar(Us)
+    Vrefs = copy(Vs)
+    for op in (adjoint, transpose)
+        mul!(tmps, op(S.A), Us)
+        mul!(Vrefs, op(S.A), tmps, 2.0, 1.0)
+        mul!(op(Vs), op(Us), SS)
+        mul!(op(Vs), op(Us), SS, 2.0, 1.0)
+        kernel = minimum(@elapsed((mul!(tmps, op(S.A), Us); mul!(Vrefs, op(S.A), tmps, 2.0, 1.0))) for _ in 1:5)
+        @test minimum(@elapsed(mul!(op(Vs), op(Us), SS)) for _ in 1:5) < 10 * kernel
+        @test minimum(@elapsed(mul!(op(Vs), op(Us), SS, 2.0, 1.0)) for _ in 1:5) < 10 * kernel
     end
 end
 

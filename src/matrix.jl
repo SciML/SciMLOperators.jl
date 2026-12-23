@@ -353,6 +353,14 @@ end
 has_right_mul!(::MatrixOperator) = true
 @inline LinearAlgebra.mul!(v::AbstractVecOrMat, u::AbstractVecOrMat, L::MatrixOperator) = mul!(v, u, L.A)
 @inline LinearAlgebra.mul!(v::AbstractVecOrMat, u::AbstractVecOrMat, L::MatrixOperator, α, β) = mul!(v, u, L.A, α, β)
+@inline function LinearAlgebra.mul!(v::AbstractVector, u::AbstractVecOrMat, L::MatrixOperator)
+    mul!(reshape(v, :, 1), u isa AbstractVector ? reshape(u, :, 1) : u, L.A)
+    return v
+end
+@inline function LinearAlgebra.mul!(v::AbstractVector, u::AbstractVecOrMat, L::MatrixOperator, α, β)
+    mul!(reshape(v, :, 1), u isa AbstractVector ? reshape(u, :, 1) : u, L.A, α, β)
+    return v
+end
 
 # The kernels of array types like `SparseMatrixCSC` do not take a wrapper op(W) as destination,
 # so these methods pass them W instead.

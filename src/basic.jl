@@ -1291,7 +1291,7 @@ end
     end
 end
 
-# Scratch for w * L.ops[i]: the i-th cache slot if it fits, a row over a vector if w is a row
+# Scratch for w * L.ops[i]: the i-th cache slot if it fits, keeping a Transpose/Adjoint wrapper
 @inline function _right_scratch(w, L::ComposedOperator, i)
     T = promote_type(eltype(w), eltype(L.ops[i]))
     T = T === Bool ? Int : T  # sums of Bool products are integers, as in `*`
@@ -1300,6 +1300,13 @@ end
     if w isa Union{Adjoint{<:Any, <:AbstractVector}, Transpose{<:Any, <:AbstractVector}}
         op = w isa Adjoint ? adjoint : transpose
         return op(c isa AbstractVector{T} && length(c) == n ? c : similar(parent(w), T, n))
+    elseif w isa Union{Adjoint{<:Any, <:AbstractMatrix}, Transpose{<:Any, <:AbstractMatrix}}
+        op = w isa Adjoint ? adjoint : transpose
+        sz = (n, size(w, 1))
+        return op(
+            c isa AbstractMatrix{T} && !(c isa Union{Adjoint, Transpose}) && size(c) == sz ? c :
+                similar(parent(w), T, sz)
+        )
     end
     return c isa AbstractMatrix{T} && size(c) == (size(w, 1), n) ? c : similar(w, T, size(w, 1), n)
 end
