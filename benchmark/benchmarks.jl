@@ -83,3 +83,18 @@ v2 = rand(rng, 600)
 u2 = zeros(600)
 SUITE["tensor"]["apply"] = @benchmarkable $T * $v2
 SUITE["tensor"]["oop_eval"] = @benchmarkable $T($v2, $u2, nothing, 0.0)
+
+# =============================================================================
+# Multiplication from the right: mul!(v, u, L, α, β), v = α u L + β v
+# =============================================================================
+
+SUITE["right"] = BenchmarkGroup()
+
+Sr = spdiagm(1 => sqrt.(1.0:(N - 1)))
+Lr = 2.0 * MatrixOperator(Sr) + MatrixOperator(Sr') * MatrixOperator(Sr)
+Ur = rand(rng, N, N)
+Vr = similar(Ur)
+Lrm = cache_operator(Lr, Ur)
+SUITE["right"]["sparse_matrix"] = @benchmarkable mul!($Vr, $Ur, $Lrm, 2.0, 0.0)
+Lrv = cache_operator(Lr, v)
+SUITE["right"]["sparse_row"] = @benchmarkable mul!($(w'), $(v'), $Lrv, 2.0, 0.0)
