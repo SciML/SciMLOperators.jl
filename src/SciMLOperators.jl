@@ -366,6 +366,7 @@ include("batch.jl")
 include("func.jl")
 include("tensor.jl")
 include("woperator.jl")
+include("ad.jl")
 include("adapt.jl")
 include("precompile.jl")
 
@@ -384,6 +385,8 @@ export
     TensorSumOperator,
     WOperator,
     StaticWOperator,
+    HessianOperator,
+    JacobianOperator,
     jacobian_stale,
     mark_jacobian_updated!,
     mark_jacobian_current!
