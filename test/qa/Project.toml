@@ -1,12 +1,16 @@
 [deps]
+ADTypes = "47edcb42-4c32-4615-8424-f2b9edc5f35b"
 Aqua = "4c88cf16-eb10-579e-8560-4a9242c79595"
+DifferentiationInterface = "a0c0ee7d-e4b9-4e03-894e-1c5f64a51d63"
 LoopVectorization = "bdcacae8-1622-11e9-2a5c-532679323890"
 SciMLOperators = "c0aeaf25-5076-4817-a8d5-81caf7dfa961"
 SciMLTesting = "09d9d899-5365-40a9-917a-5f67fddea283"
 SparseArrays = "2f01184e-e22b-5df5-ae63-d93ebab69eaf"
 
 [compat]
+ADTypes = "1.22"
 Aqua = "0.8"
+DifferentiationInterface = "0.7.18"
 LoopVectorization = "0.12"
 SciMLOperators = "1.30.5"
 SciMLTesting = "2.4"
