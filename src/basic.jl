@@ -967,6 +967,10 @@ applied first.
 
 # Interface Rules
 
+In-place calls update coefficients once before multiplication for trees of matrices,
+identities, nulls, sums, products, and single-scalar scales with at most one active
+matrix or scalar updater. Other trees retain the component callable order.
+
 Updates are forwarded to every component. Call `cache_operator` before
 repeated in-place application when intermediate storage is required. The
 composition is linear, convertible, or supports a trait only when all
@@ -1360,53 +1364,107 @@ function (L::ComposedOperator)(v::AbstractVecOrMat, u, p, t; kwargs...)
     return result
 end
 
-# In-place: w is destination, v is action vector, u is update vector
-@generated function (L::ComposedOperator)(
-        w::AbstractVecOrMat, v::AbstractVecOrMat, u, p, t; kwargs...
-    )
-    N = length(L.parameters[2].parameters)  # Number of operators
-
-    # Generate the operator call expressions in reverse order
-    # vecs conceptually is (w, L.cache[1], L.cache[2], ..., L.cache[N-1], v)
-    # For i in reverse(1:N):
-    #   L.ops[i](vecs[i], vecs[i+1], u, p, t; kwargs...)
-
-    exprs = []
-    for i in N:-1:1
-        if i == N
-            # Last operator: L.ops[N](L.cache[N-1], v, u, p, t; kwargs...)
-            push!(exprs, :(L.ops[$i](L.cache[$(N - 1)], v, u, p, t; kwargs...)))
-        elseif i == 1
-            # First operator: L.ops[1](w, L.cache[1], u, p, t; kwargs...)
-            push!(exprs, :(L.ops[$i](w, L.cache[1], u, p, t; kwargs...)))
-        else
-            # Middle operators: L.ops[i](L.cache[i-1], L.cache[i], u, p, t; kwargs...)
-            push!(exprs, :(L.ops[$i](L.cache[$(i - 1)], L.cache[$i], u, p, t; kwargs...)))
-        end
-    end
-
+@generated function _all_composed_children(predicate, ops::Tuple)
     return quote
-        update_coefficients!(L, u, p, t; kwargs...)
-        @assert iscached(L) "Cache needs to be set up for ComposedOperator. Call cache_operator(L, u) first."
+        @nexprs $(fieldcount(ops)) i -> (predicate(ops[i]) || return false)
+        true
+    end
+end
 
-        $(exprs...)
+# Unsupported leaves count as two: they always require the callable path.
+_active_update_count(L) = 2
+_active_update_count(::Union{IdentityOperator, NullOperator}) = 0
+_active_update_count(L::MatrixOperator) = Int(!isconstant(L))
+_active_update_count(L::ScaledOperator) =
+    L.λ isa ScalarOperator ? Int(!isconstant(L.λ)) + _active_update_count(L.L) : 2
+
+@generated function _active_update_count(L::Union{AddedOperator, ComposedOperator})
+    N = fieldcount(fieldtype(L, :ops))
+    return quote
+        count = 0
+        @nexprs $N i -> count += _active_update_count(L.ops[i])
+        count
+    end
+end
+
+_has_single_composed_update(L) = _active_update_count(L) <= 1
+
+_composed_cache_ready(L) = iscached(L)
+_composed_cache_ready(L::Union{AddedOperator, ScaledOperator}) =
+    _all_composed_children(_composed_cache_ready, getops(L))
+_composed_cache_ready(L::ComposedOperator) =
+    !isnothing(L.cache) & _all_composed_children(_composed_cache_ready, L.ops)
+
+# A true mode applies coefficients prepared at the outer composition. A false mode
+# propagates the original callable behavior through nested sums, scales, and products.
+@inline _apply_composed!(mode, L, w, v, u, p, t, args...; kwargs...) =
+    L(w, v, u, p, t, args...; kwargs...)
+
+@inline _apply_composed!(::Val{true}, L::MatrixOperator, w, v, u, p, t, args...; kwargs...) =
+    mul!(w, L.A, v, args...)
+
+@inline function _apply_composed!(mode::Val{prepared}, L::ScaledOperator, w, v, u, p, t, args...; kwargs...) where {prepared}
+    prepared || update_coefficients!(L.λ, u, p, t; kwargs...)
+    a = isempty(args) ? convert(Number, L.λ) : convert(Number, L.λ * args[1])
+    β = isempty(args) ? false : args[2]
+    return _apply_composed!(mode, L.L, w, v, u, p, t, a, β; kwargs...)
+end
+
+@generated function _apply_composed!(mode, L::AddedOperator, w, v, u, p, t, args...; kwargs...)
+    N = fieldcount(fieldtype(L, :ops))
+    α = isempty(args) ? true : :(args[1])
+    return quote
+        _apply_composed!(mode, L.ops[1], w, v, u, p, t, args...; kwargs...)
+        @nexprs $(N - 1) i -> _apply_composed!(mode, L.ops[i + 1], w, v, u, p, t, $α, true; kwargs...)
         w
     end
 end
 
-# In-place with scaling: w = α*(L*v) + β*w
-function (L::ComposedOperator)(
-        w::AbstractVecOrMat, v::AbstractVecOrMat, u, p, t, α, β; kwargs...
-    )
+function _prepare_composed!(check_cache::F, L, u, p, t; kwargs...) where {F}
     update_coefficients!(L, u, p, t; kwargs...)
-    @assert iscached(L) "Cache needs to be set up for ComposedOperator. Call cache_operator(L, u) first."
+    return @assert check_cache(L) "Cache needs to be set up for ComposedOperator. Call cache_operator(L, u) first."
+end
 
+@generated function _apply_composed!(mode, L::ComposedOperator, w, v, u, p, t; kwargs...)
+    N = fieldcount(fieldtype(L, :ops))
+    calls = Expr[]
+    for i in N:-1:1
+        dest = i == 1 ? :w : :(L.cache[$(i - 1)])
+        src = i == N ? :v : :(L.cache[$i])
+        push!(calls, :(_apply_composed!(mode, L.ops[$i], $dest, $src, u, p, t; kwargs...)))
+    end
+    return quote
+        mode isa Val{false} && _prepare_composed!(iscached, L, u, p, t; kwargs...)
+        $(calls...)
+        w
+    end
+end
+
+function _apply_composed!(mode, L::ComposedOperator, w, v, u, p, t, α, β; kwargs...)
+    mode isa Val{false} && _prepare_composed!(iscached, L, u, p, t; kwargs...)
     cache = L.cache[end]
     copy!(cache, w)
 
-    L(w, v, u, p, t; kwargs...)
+    _apply_composed!(mode, L, w, v, u, p, t; kwargs...)
     lmul!(α, w)
     return axpy!(β, cache, w)
+end
+
+function (L::ComposedOperator)(
+        w::AbstractVecOrMat, v::AbstractVecOrMat, u, p, t, α, β; kwargs...
+    )
+    return _call_composition!(L, w, v, u, p, t, α, β; kwargs...)
+end
+
+(L::ComposedOperator)(w::AbstractVecOrMat, v::AbstractVecOrMat, u, p, t; kwargs...) =
+    _call_composition!(L, w, v, u, p, t; kwargs...)
+
+function _call_composition!(L, w, v, u, p, t, args::Vararg{Any, N}; kwargs...) where {N}
+    if _has_single_composed_update(L)
+        _prepare_composed!(_composed_cache_ready, L, u, p, t; kwargs...)
+        return _apply_composed!(Val(true), L, w, v, u, p, t, args...; kwargs...)
+    end
+    return _apply_composed!(Val(false), L, w, v, u, p, t, args...; kwargs...)
 end
 
 """
