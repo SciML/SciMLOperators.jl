@@ -794,9 +794,10 @@ end
 
 Base.size(L::RecursiveMatrixFactor) = size(L.op)
 SciMLOperators.getops(L::RecursiveMatrixFactor) = (L.op,)
+SciMLOperators.has_right_mul!(L::RecursiveMatrixFactor) = has_right_mul!(L.op)
 LinearAlgebra.mul!(w::AbstractVecOrMat, L::RecursiveMatrixFactor, v::AbstractVecOrMat, args...) =
     mul!(w, L.op, v, args...)
-LinearAlgebra.mul!(w::Adjoint, v::Adjoint, L::RecursiveMatrixFactor, args...) =
+LinearAlgebra.mul!(w::AbstractVecOrMat, v::AbstractVecOrMat, L::RecursiveMatrixFactor, args...) =
     mul!(w, v, L.op, args...)
 
 @testset "ComposedOperator callable fallback" begin
@@ -822,6 +823,7 @@ LinearAlgebra.mul!(w::Adjoint, v::Adjoint, L::RecursiveMatrixFactor, args...) =
 
     A = RecursiveMatrixFactor(MatrixOperator(Diagonal([2.0, 3.0])))
     B = MatrixOperator(Diagonal([1.0, 2.0]))
+    @test mul!(copy(v), TransposedOperator(A), v, 0.5, 0.25) == [1.25, 3.5]
     for wrapper in (AdjointOperator, TransposedOperator)
         D = wrapper(A)
         for op in (D * B, B * D), args in ((), (0.5, 0.25))
