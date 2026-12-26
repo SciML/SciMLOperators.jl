@@ -13,17 +13,22 @@ PrecompileTools = "aea7be01-6a6a-4083-8856-8a6e6704d82a"
 SciMLPublic = "431bcebd-1456-4ced-9d72-93c2757fff0b"
 
 [weakdeps]
+ADTypes = "47edcb42-4c32-4615-8424-f2b9edc5f35b"
+DifferentiationInterface = "a0c0ee7d-e4b9-4e03-894e-1c5f64a51d63"
 LoopVectorization = "bdcacae8-1622-11e9-2a5c-532679323890"
 SparseArrays = "2f01184e-e22b-5df5-ae63-d93ebab69eaf"
 
 [extensions]
+SciMLOperatorsDifferentiationInterfaceExt = ["ADTypes", "DifferentiationInterface"]
 SciMLOperatorsLoopVectorizationExt = "LoopVectorization"
 SciMLOperatorsSparseArraysExt = "SparseArrays"
 
 [compat]
+ADTypes = "1.22"
 Accessors = "0.1.42"
 Adapt = "4.6"
 ArrayInterface = "7.25"
+DifferentiationInterface = "0.7.18"
 DocStringExtensions = "0.9.4, 0.10"
 LinearAlgebra = "1.10"
 LoopVectorization = "0.12.174"
