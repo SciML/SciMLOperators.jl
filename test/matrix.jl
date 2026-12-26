@@ -843,6 +843,45 @@ end
     end
 end
 
+@testset "TensorProductOperator cache_operator inference ($label)" for (label, sizes) in (
+        ("square inner", ((2, 2), (3, 3))),
+        ("wide inner", ((2, 2), (2, 3))),
+        ("tall inner", ((2, 2), (3, 2))),
+    )
+    # The outer cache prototype is a view of `v` or a new array, depending on sizes.
+    op = TensorProductOperator(map(s -> rand(s...), sizes)...)
+    for v in (rand(size(op, 2)), rand(size(op, 2), K))
+        opc = @inferred cache_operator(op, v)
+        @test iscached(opc)
+    end
+end
+
+@testset "TensorProductOperator, tall inner factor, batched FunctionOperator outer" begin
+    # A batched `FunctionOperator`, unlike a matrix, sizes its cache from the prototype.
+    A = rand(2, 2)
+    B = rand(3, 1)
+    f(w, v, u, p, t) = mul!(w, A, v)
+    f(w, v, u, p, t, α, β) = mul!(w, A, v, α, β)
+    outer = FunctionOperator(f, zeros(2, 1), zeros(2, 1); batch = true, islinear = true)
+    op = TensorProductOperator(outer, B)
+    M = kron(A, B)
+    α, β = rand(), rand()
+
+    for v in (rand(size(M, 2)), rand(size(M, 2), K))
+        opc = cache_operator(op, v)
+        @test iscached(opc)
+
+        w = rand(size(M, 1), size(v)[2:end]...)
+        mul!(w, opc, v)
+        @test w ≈ M * v
+
+        w = rand(size(M, 1), size(v)[2:end]...)
+        orig_w = copy(w)
+        mul!(w, opc, v, α, β)
+        @test w ≈ α * (M * v) + β * orig_w
+    end
+end
+
 function kronsum_inplace_bytes(op, w, v)
     op(w, v, v, nothing, 0.0)
     return @allocated op(w, v, v, nothing, 0.0)
