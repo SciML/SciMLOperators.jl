@@ -366,6 +366,7 @@ include("batch.jl")
 include("func.jl")
 include("tensor.jl")
 include("woperator.jl")
+include("linear_map.jl")
 include("adapt.jl")
 include("precompile.jl")
 
@@ -404,7 +405,8 @@ export update_coefficients!,
     has_ldiv,
     has_ldiv!,
     has_concretization,
-    kronsum
+    kronsum,
+    linear_map
 
 # Documented but not exported: core abstract types, lazy-algebra result types,
 # and developer extension hooks used through qualified access downstream.

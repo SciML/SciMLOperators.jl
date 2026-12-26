@@ -12,6 +12,7 @@ update_coefficients
 update_coefficients!
 cache_operator
 concretize
+linear_map
 jacobian_stale
 mark_jacobian_updated!
 mark_jacobian_current!
