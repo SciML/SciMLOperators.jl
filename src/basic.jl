@@ -590,58 +590,23 @@ function (L::ScaledOperator)(v::AbstractVecOrMat, u, p, t; kwargs...)
     end
 end
 
-@inline _call_operator!(L, w, v, u, p, t, args...; kwargs...) =
-    L(w, v, u, p, t, args...; kwargs...)
-
-# The fallback follows the callable order through wrappers that invoke child callables.
-@inline _apply_composed_fallback!(L, args...; kwargs...) =
-    _call_operator!(L, args...; kwargs...)
-
 # In-place: w is destination, v is action vector, u is update vector
 @inline function (L::ScaledOperator)(
         w::AbstractVecOrMat, v::AbstractVecOrMat, u, p, t; kwargs...
     )
-    return _apply_scaled!(_call_operator!, L, w, v, u, p, t; kwargs...)
-end
-
-@inline function _apply_scaled!(apply!::F, L::ScaledOperator, w, v, u, p, t; kwargs...) where {F}
     update_coefficients!(L.λ, u, p, t; kwargs...)
-    return _apply_scaled_current!(apply!, L, w, v, u, p, t; kwargs...)
-end
-
-@inline function _apply_scaled_current!(apply!::F, L::ScaledOperator, w, v, u, p, t; kwargs...) where {F}
     a = convert(Number, L.λ)
-    return apply!(L.L, w, v, u, p, t, a, false; kwargs...)
+    return L.L(w, v, u, p, t, a, false; kwargs...)
 end
 
 # In-place with scaling: w = α*(L*v) + β*w
 @inline function (L::ScaledOperator)(
         w::AbstractVecOrMat, v::AbstractVecOrMat, u, p, t, α, β; kwargs...
     )
-    return _apply_scaled!(_call_operator!, L, w, v, u, p, t, α, β; kwargs...)
-end
-
-@inline function _apply_scaled!(apply!::F, L::ScaledOperator, w, v, u, p, t, α, β; kwargs...) where {F}
     update_coefficients!(L.λ, u, p, t; kwargs...)
-    return _apply_scaled_current!(apply!, L, w, v, u, p, t, α, β; kwargs...)
-end
-
-@inline function _apply_scaled_current!(apply!::F, L::ScaledOperator, w, v, u, p, t, α, β; kwargs...) where {F}
     a = convert(Number, L.λ * α)
-    return apply!(L.L, w, v, u, p, t, a, β; kwargs...)
+    return L.L(w, v, u, p, t, a, β; kwargs...)
 end
-
-@inline _apply_composed_fallback!(L::ScaledOperator, args...; kwargs...) =
-    _apply_scaled!(_apply_composed_fallback!, L, args...; kwargs...)
-
-# Applies an operator whose coefficients are already current, using the same kernels as its
-# in-place callable. Only the operator types accepted by `_has_separable_composed_update` reach it.
-@inline _apply_current!(L, w, v, u, p, t, args...; kwargs...) =
-    L(w, v, u, p, t, args...; kwargs...)
-@inline _apply_current!(L::MatrixOperator, w, v, u, p, t, args...; kwargs...) =
-    mul!(w, L.A, v, args...)
-@inline _apply_current!(L::ScaledOperator, args...; kwargs...) =
-    _apply_scaled_current!(_apply_current!, L, args...; kwargs...)
 
 """
     AddedOperator(A, B, ...)
@@ -955,43 +920,33 @@ function (L::AddedOperator)(v::AbstractVecOrMat, u, p, t; kwargs...)
     return sum(op -> op(v, u, p, t; kwargs...), L.ops)
 end
 
-function _added_call_expr(L; scaled, apply = nothing)
-    N = length(L.parameters[2].parameters)
-    op_call(op, args...) = isnothing(apply) ?
-        :($op(w, v, u, p, t, $(args...); kwargs...)) :
-        :($apply($op, w, v, u, p, t, $(args...); kwargs...))
-    first_args = scaled ? (:α, :β) : ()
-    first_call = op_call(:(L.ops[1]), first_args...)
-    α = scaled ? :α : true
-    calls = [op_call(:(L.ops[$i]), α, true) for i in 2:N]
-    return quote
-        $first_call
-        $(calls...)
-        w
-    end
-end
-
 # In-place: w is destination, v is action vector, u is update vector
 @generated function (L::AddedOperator)(
         w::AbstractVecOrMat, v::AbstractVecOrMat, u, p, t; kwargs...
     )
-    return _added_call_expr(L; scaled = false)
+    # We don't need to update coefficients of L, as op(w, v, u, p, t) will do it for each op
+
+    ops_types = L.parameters[2].parameters
+    N = length(ops_types)
+    return quote
+        L.ops[1](w, v, u, p, t; kwargs...)
+        @nexprs $(N - 1) i -> L.ops[i + 1](w, v, u, p, t, true, true; kwargs...)
+        return w
+    end
 end
 
 # In-place with scaling: w = α*(L*v) + β*w
 @generated function (L::AddedOperator)(
         w::AbstractVecOrMat, v::AbstractVecOrMat, u, p, t, α, β; kwargs...
     )
-    return _added_call_expr(L; scaled = true)
-end
+    # We don't need to update coefficients of L, as op(w, v, u, p, t) will do it for each op
 
-for apply in (:_apply_composed_fallback!, :_apply_current!)
-    @eval @generated function $apply(L::AddedOperator, w, v, u, p, t; kwargs...)
-        return _added_call_expr(L; scaled = false, apply = $(QuoteNode(apply)))
-    end
-
-    @eval @generated function $apply(L::AddedOperator, w, v, u, p, t, α, β; kwargs...)
-        return _added_call_expr(L; scaled = true, apply = $(QuoteNode(apply)))
+    ops_types = L.parameters[2].parameters
+    N = length(ops_types)
+    return quote
+        L.ops[1](w, v, u, p, t, α, β; kwargs...)
+        @nexprs $(N - 1) i -> L.ops[i + 1](w, v, u, p, t, α, true; kwargs...)
+        return w
     end
 end
 
@@ -1012,14 +967,13 @@ applied first.
 
 # Interface Rules
 
-In-place calls update coefficients once before multiplication when the tree
-consists of matrix, identity, and null operators combined through sums,
-compositions, and scaling by a single `ScalarOperator` per scaling node, and
-at most one matrix or scalar in the tree has an update function.
-Other compositions forward updates to their components and invoke the
-component callables in product order. Call `cache_operator` before repeated
-in-place application when intermediate storage is required.
-The composition is linear, convertible, or supports a trait only when all
+In-place calls update coefficients once before multiplication for trees of matrices,
+identities, nulls, sums, products, and single-scalar scales with at most one active
+matrix or scalar updater. Other trees retain the component callable order.
+
+Updates are forwarded to every component. Call `cache_operator` before
+repeated in-place application when intermediate storage is required. The
+composition is linear, convertible, or supports a trait only when all
 components satisfy the corresponding contract.
 """
 struct ComposedOperator{T, O, C} <: AbstractSciMLOperator{T}
@@ -1411,33 +1365,29 @@ function (L::ComposedOperator)(v::AbstractVecOrMat, u, p, t; kwargs...)
 end
 
 @generated function _all_composed_children(predicate, ops::Tuple)
-    checks = [:(predicate(ops[$i]) || return false) for i in 1:fieldcount(ops)]
     return quote
-        $(checks...)
+        @nexprs $(fieldcount(ops)) i -> (predicate(ops[i]) || return false)
         true
     end
 end
 
-_has_separable_composed_update(L) = false
-_has_separable_composed_update(::Union{IdentityOperator, NullOperator, MatrixOperator}) = true
-_has_separable_composed_update(L::ScaledOperator) =
-    L.λ isa ScalarOperator && _has_separable_composed_update(L.L)
-_has_separable_composed_update(L::Union{AddedOperator, ComposedOperator}) =
-    _all_composed_children(_has_separable_composed_update, L.ops)
-
+# Unsupported leaves count as two: they always require the callable path.
+_active_update_count(L) = 2
 _active_update_count(::Union{IdentityOperator, NullOperator}) = 0
 _active_update_count(L::MatrixOperator) = Int(!isconstant(L))
 _active_update_count(L::ScaledOperator) =
-    Int(!isconstant(L.λ)) + _active_update_count(L.L)
-_active_update_count(L::Union{AddedOperator, ComposedOperator}) =
-    _active_update_count(L.ops)
-_active_update_count(::Tuple{}) = 0
-@inline _active_update_count(ops::Tuple) =
-    _active_update_count(first(ops)) + _active_update_count(Base.tail(ops))
+    L.λ isa ScalarOperator ? Int(!isconstant(L.λ)) + _active_update_count(L.L) : 2
 
-# Two update callbacks may share coefficient storage, so each must run right before its factor.
-_has_single_composed_update(L) =
-    _has_separable_composed_update(L) && _active_update_count(L) <= 1
+@generated function _active_update_count(L::Union{AddedOperator, ComposedOperator})
+    N = fieldcount(fieldtype(L, :ops))
+    return quote
+        count = 0
+        @nexprs $N i -> count += _active_update_count(L.ops[i])
+        count
+    end
+end
+
+_has_single_composed_update(L) = _active_update_count(L) <= 1
 
 _composed_cache_ready(L) = iscached(L)
 _composed_cache_ready(L::Union{AddedOperator, ScaledOperator}) =
@@ -1445,86 +1395,76 @@ _composed_cache_ready(L::Union{AddedOperator, ScaledOperator}) =
 _composed_cache_ready(L::ComposedOperator) =
     !isnothing(L.cache) & _all_composed_children(_composed_cache_ready, L.ops)
 
-# In-place: w is destination, v is action vector, u is update vector
-function (L::ComposedOperator)(
-        w::AbstractVecOrMat, v::AbstractVecOrMat, u, p, t; kwargs...
-    )
-    if _has_single_composed_update(L)
-        _update_cached_composition!(_composed_cache_ready, L, u, p, t; kwargs...)
-        return _apply_current!(L, w, v, u, p, t; kwargs...)
-    end
+# A true mode applies coefficients prepared at the outer composition. A false mode
+# propagates the original callable behavior through nested sums, scales, and products.
+@inline _apply_composed!(mode, L, w, v, u, p, t, args...; kwargs...) =
+    L(w, v, u, p, t, args...; kwargs...)
 
-    return _apply_composed_fallback!(L, w, v, u, p, t; kwargs...)
+@inline _apply_composed!(::Val{true}, L::MatrixOperator, w, v, u, p, t, args...; kwargs...) =
+    mul!(w, L.A, v, args...)
+
+@inline function _apply_composed!(mode::Val{prepared}, L::ScaledOperator, w, v, u, p, t, args...; kwargs...) where {prepared}
+    prepared || update_coefficients!(L.λ, u, p, t; kwargs...)
+    a = isempty(args) ? convert(Number, L.λ) : convert(Number, L.λ * args[1])
+    β = isempty(args) ? false : args[2]
+    return _apply_composed!(mode, L.L, w, v, u, p, t, a, β; kwargs...)
 end
 
-function _update_cached_composition!(check_cache::F, L::ComposedOperator, u, p, t; kwargs...) where {F}
+@generated function _apply_composed!(mode, L::AddedOperator, w, v, u, p, t, args...; kwargs...)
+    N = fieldcount(fieldtype(L, :ops))
+    α = isempty(args) ? true : :(args[1])
+    return quote
+        _apply_composed!(mode, L.ops[1], w, v, u, p, t, args...; kwargs...)
+        @nexprs $(N - 1) i -> _apply_composed!(mode, L.ops[i + 1], w, v, u, p, t, $α, true; kwargs...)
+        w
+    end
+end
+
+function _prepare_composed!(check_cache::F, L, u, p, t; kwargs...) where {F}
     update_coefficients!(L, u, p, t; kwargs...)
-    @assert check_cache(L) "Cache needs to be set up for ComposedOperator. Call cache_operator(L, u) first."
-    return nothing
+    return @assert check_cache(L) "Cache needs to be set up for ComposedOperator. Call cache_operator(L, u) first."
 end
 
-function _composed_call_expr(L, apply)
-    N = length(L.parameters[2].parameters)  # Number of operators
-
-    # Generate the operator call expressions in reverse order
-    # vecs conceptually is (w, L.cache[1], L.cache[2], ..., L.cache[N-1], v)
-    # For i in reverse(1:N):
-    #   L.ops[i](vecs[i], vecs[i+1], u, p, t; kwargs...)
-
-    exprs = []
+@generated function _apply_composed!(mode, L::ComposedOperator, w, v, u, p, t; kwargs...)
+    N = fieldcount(fieldtype(L, :ops))
+    calls = Expr[]
     for i in N:-1:1
-        if i == N
-            push!(exprs, :($apply(L.ops[$i], L.cache[$(N - 1)], v, u, p, t; kwargs...)))
-        elseif i == 1
-            push!(exprs, :($apply(L.ops[$i], w, L.cache[1], u, p, t; kwargs...)))
-        else
-            push!(exprs, :($apply(L.ops[$i], L.cache[$(i - 1)], L.cache[$i], u, p, t; kwargs...)))
-        end
+        dest = i == 1 ? :w : :(L.cache[$(i - 1)])
+        src = i == N ? :v : :(L.cache[$i])
+        push!(calls, :(_apply_composed!(mode, L.ops[$i], $dest, $src, u, p, t; kwargs...)))
     end
-    return exprs
-end
-
-@generated function _apply_composed_fallback!(L::ComposedOperator, w, v, u, p, t; kwargs...)
     return quote
-        _update_cached_composition!(iscached, L, u, p, t; kwargs...)
-        $(_composed_call_expr(L, :_apply_composed_fallback!)...)
+        mode isa Val{false} && _prepare_composed!(iscached, L, u, p, t; kwargs...)
+        $(calls...)
         w
     end
 end
 
-@generated function _apply_current!(L::ComposedOperator, w, v, u, p, t; kwargs...)
-    return quote
-        $(_composed_call_expr(L, :_apply_current!)...)
-        w
-    end
-end
-
-# In-place with scaling: w = α*(L*v) + β*w
-function (L::ComposedOperator)(
-        w::AbstractVecOrMat, v::AbstractVecOrMat, u, p, t, α, β; kwargs...
-    )
-    if _has_single_composed_update(L)
-        _update_cached_composition!(_composed_cache_ready, L, u, p, t; kwargs...)
-        return _apply_current!(L, w, v, u, p, t, α, β; kwargs...)
-    end
-    return _apply_composed_fallback!(L, w, v, u, p, t, α, β; kwargs...)
-end
-
-function _apply_composed_fallback!(L::ComposedOperator, w, v, u, p, t, α, β; kwargs...)
-    _update_cached_composition!(iscached, L, u, p, t; kwargs...)
-    return _apply_composed_axpby!(_apply_composed_fallback!, L, w, v, u, p, t, α, β; kwargs...)
-end
-
-_apply_current!(L::ComposedOperator, w, v, u, p, t, α, β; kwargs...) =
-    _apply_composed_axpby!(_apply_current!, L, w, v, u, p, t, α, β; kwargs...)
-
-function _apply_composed_axpby!(apply!::F, L::ComposedOperator, w, v, u, p, t, α, β; kwargs...) where {F}
+function _apply_composed!(mode, L::ComposedOperator, w, v, u, p, t, α, β; kwargs...)
+    mode isa Val{false} && _prepare_composed!(iscached, L, u, p, t; kwargs...)
     cache = L.cache[end]
     copy!(cache, w)
 
-    apply!(L, w, v, u, p, t; kwargs...)
+    _apply_composed!(mode, L, w, v, u, p, t; kwargs...)
     lmul!(α, w)
     return axpy!(β, cache, w)
+end
+
+function (L::ComposedOperator)(
+        w::AbstractVecOrMat, v::AbstractVecOrMat, u, p, t, α, β; kwargs...
+    )
+    return _call_composition!(L, w, v, u, p, t, α, β; kwargs...)
+end
+
+(L::ComposedOperator)(w::AbstractVecOrMat, v::AbstractVecOrMat, u, p, t; kwargs...) =
+    _call_composition!(L, w, v, u, p, t; kwargs...)
+
+function _call_composition!(L, w, v, u, p, t, args::Vararg{Any, N}; kwargs...) where {N}
+    if _has_single_composed_update(L)
+        _prepare_composed!(_composed_cache_ready, L, u, p, t; kwargs...)
+        return _apply_composed!(Val(true), L, w, v, u, p, t, args...; kwargs...)
+    end
+    return _apply_composed!(Val(false), L, w, v, u, p, t, args...; kwargs...)
 end
 
 """
