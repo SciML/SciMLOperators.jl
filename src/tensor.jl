@@ -417,6 +417,12 @@ function (L::TensorSumOperator)(
     return mul!(w, L, v, α, β)
 end
 
+_supports_tensor_batch(L) = false
+_supports_tensor_batch(::Union{StridedMatrix, Diagonal{<:Any, <:StridedVector}, IdentityOperator}) = true
+_supports_tensor_batch(L::MatrixOperator) = _supports_tensor_batch(L.A)
+_supports_tensor_batch(L::ScaledOperator) = _supports_tensor_batch(L.L)
+_supports_tensor_batch(L::TensorProductOperator) = all(_supports_tensor_batch, L.ops)
+
 # operator application
 function Base.:*(L::TensorProductOperator, v::AbstractVecOrMat)
     outer, inner = L.ops
@@ -427,7 +433,11 @@ function Base.:*(L::TensorProductOperator, v::AbstractVecOrMat)
     k = size(v, 2)
 
     U = reshape(v, (ni, no * k))
-    C = stack([inner * _v for _v in eachcol(U)])
+    C = if U isa Matrix && _supports_tensor_batch(inner) && size(U, 2) != 0
+        inner * U
+    else
+        stack([inner * _v for _v in eachcol(U)])
+    end
 
     V = outer_mul(L, v, C)
 

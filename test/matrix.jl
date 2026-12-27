@@ -756,6 +756,43 @@ end
     end
 end
 
+@testset "TensorProductOperator out-of-place batching" begin
+    A = ComplexF32[1 + im 2; 3 4 - im]
+    B = Float32[1 2; 3 4; 5 6]
+    D = Diagonal(Float32[2, 3])
+    I₂ = Matrix{Float32}(I, 2, 2)
+    f(v::AbstractVector, u, p, t) = B * v
+    F = FunctionOperator(f, ones(Float32, 2), ones(Float32, 3); ifcache = false, islinear = true)
+
+    for (L, reference) in (
+            (TensorProductOperator(A, B), kron(A, B)),
+            (TensorProductOperator(IdentityOperator(2), D), kron(I₂, D)),
+            (TensorProductOperator(A, D, 2.0f0 * MatrixOperator(B)), kron(A, D, 2.0f0 * B)),
+            (TensorProductOperator(A, F), kron(A, B)),
+            (TensorProductOperator(A, D, F), kron(A, D, B)),
+        )
+        v = Float32.(1:size(L, 2))
+        for input in (v, reshape(v, :, 1), hcat(v, -v))
+            result = L * input
+            expected = reference * input
+            @test result ≈ expected
+            @test size(result) == size(expected)
+            @test eltype(result) === eltype(expected)
+        end
+        @test_throws ArgumentError L * zeros(Float32, size(L, 2), 0)
+        @test_throws DimensionMismatch L * zeros(Float32, size(L, 2) + 1)
+    end
+
+    L = TensorProductOperator(IdentityOperator(2), D)
+    v = sparsevec(Float32[1, 0, 0, 2])
+    @test L * v isa Vector{Float32}
+    @test L * v == kron(I₂, D) * v
+
+    L = TensorProductOperator(IdentityOperator(2), sparse(D))
+    @test issparse(parent(L * v))
+    @test L * v == kron(I₂, D) * v
+end
+
 @testset "TensorProductOperator cache size, square = $square" for square in [false, true]
     m1, m2 = 3, 7
     n1, n2 = square ? (m1, m2) : (5, 11)
