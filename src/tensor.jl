@@ -401,20 +401,54 @@ function (L::TensorSumOperator)(v::AbstractVecOrMat, u, p, t; kwargs...)
     return L * v
 end
 
+function _cache_tensorsum_call(
+        L::TensorSumOperator, updated::TensorSumOperator, v::Union{Vector, Matrix}
+    )
+    if L.ops isa Tuple{MatrixOperator, MatrixOperator} &&
+            updated.ops isa Tuple{MatrixOperator, MatrixOperator} &&
+            L.products isa Tuple{TensorProductOperator, TensorProductOperator}
+        # MatrixOperator factors have no caches of their own to rebuild.
+        left, right = map(getcache, L.products)
+        if _tensorsum_cache_matches(left, updated, v) && right !== nothing
+            products = (
+                TensorProductOperator(updated.products[1].ops, left),
+                TensorProductOperator(updated.products[2].ops, right),
+            )
+            return TensorSumOperator(updated.ops, products)
+        end
+    end
+    return cache_operator(updated, v)
+end
+
+_cache_tensorsum_call(L, updated, v) = cache_operator(updated, v)
+
+_tensorsum_cache_matches(::Nothing, L, v) = false
+
+function _tensorsum_cache_matches(cache::Tuple, L, v)
+    A, B = L.ops
+    n, k = size(v, 1), size(v, 2)
+    n == size(L, 2) || return false
+    c1, c2, _, c4 = cache
+    c1 isa Matrix{eltype(v)} && size(c1) == (size(B, 1), size(A, 2) * k) || return false
+    v isa Vector && return c4 === nothing
+    return c2 isa Array{eltype(v), 3} && size(c2) == (size(A, 2), size(B, 1), k) &&
+        c4 isa Matrix{eltype(v)} && size(c4) == (n, k)
+end
+
 function (L::TensorSumOperator)(
         w::AbstractVecOrMat, v::AbstractVecOrMat, u, p, t; kwargs...
     )
-    L = update_coefficients(L, u, p, t; kwargs...)
-    L = cache_operator(L, v)
-    return mul!(w, L, v)
+    updated = update_coefficients(L, u, p, t; kwargs...)
+    cached = _cache_tensorsum_call(L, updated, v)
+    return mul!(w, cached, v)
 end
 
 function (L::TensorSumOperator)(
         w::AbstractVecOrMat, v::AbstractVecOrMat, u, p, t, α, β; kwargs...
     )
-    L = update_coefficients(L, u, p, t; kwargs...)
-    L = cache_operator(L, v)
-    return mul!(w, L, v, α, β)
+    updated = update_coefficients(L, u, p, t; kwargs...)
+    cached = _cache_tensorsum_call(L, updated, v)
+    return mul!(w, cached, v, α, β)
 end
 
 # operator application

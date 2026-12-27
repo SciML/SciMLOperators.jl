@@ -947,6 +947,44 @@ end
     @test L_update(v, u, (2.0, 3.0), t) ≈ 5v
 end
 
+@testset "TensorSumOperator callable cache reuse" begin
+    A = Diagonal([1.0, 2.0])
+    B = Diagonal([3.0, 4.0])
+    u = [2.0]
+    update(A, u, p, t; scale) = (u[1] + p + t + scale) * A
+    update!(A, u, p, t; scale) = error("the callable must prefer the out-of-place update")
+    dynamic = MatrixOperator(A; update_func = update, update_func! = update!, accepted_kwargs = Val((:scale,)))
+    base = kron(A, I(2)) + kron(I(2), B)
+    for (op, changes) in ((MatrixOperator(A), false), (dynamic, true))
+        L = kronsum(op, B)
+        x = ones(4)
+        X = reshape(collect(1.0:8.0), 4, 2)
+        for prototype in (x, X)
+            cached = cache_operator(L, prototype)
+            for v in (x, reshape(x, 4, 1), X, hcat(X, x), Float32.(X), zeros(4, 0))
+                for t in (0.0, 1.0)
+                    ref = changes ? kron(update(A, u, 1.0, t; scale = 2.0), I(2)) + kron(I(2), B) : base
+                    w = fill(3.0, size(v))
+                    @test cached(w, v, u, 1.0, t; scale = 2.0) === w
+                    @test w ≈ ref * v
+                    w .= 3.0
+                    @test cached(w, v, u, 1.0, t, 2.0, 0.5; scale = 2.0) === w
+                    @test w ≈ 2.0 .* (ref * v) .+ 1.5
+                end
+            end
+            @test Matrix(cached) == base
+            @test_throws DimensionMismatch cached(zeros(4), ones(5), u, 1.0, 0.0; scale = 2.0)
+        end
+    end
+
+    n = 32
+    D = Diagonal(ones(n))
+    L = kronsum(D, D)
+    v = ones(n^2)
+    w = similar(v)
+    @test kronsum_inplace_bytes(cache_operator(L, v), w, v) < sizeof(v)
+end
+
 @testset "Sparse conversion tests" begin
     A = rand(2, 2)
     opA = MatrixOperator(A)
