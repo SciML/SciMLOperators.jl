@@ -26,15 +26,17 @@ _is_enzyme_ad(::Nothing) = false
 _is_enzyme_ad(ad::ADTypes.AutoSparse) = _is_enzyme_ad(ADTypes.dense_ad(ad))
 _is_enzyme_ad(ad::ADTypes.AbstractADType) = ad isa ADTypes.AutoEnzyme
 
-function _shaped_like(template::AbstractArray, values::AbstractArray, autodiff)
+function _shaped_like(
+        template::AbstractArray, values::AbstractArray, autodiff,
+        ::Type{ET} = eltype(values)
+    ) where {ET}
     shaped = size(values) == size(template) ? values : reshape(values, size(template))
     _is_enzyme_ad(autodiff) || return shaped
     shaped isa typeof(template) && return shaped
-    return _coerce_container_like(template, shaped)
+    return _coerce_container_like(template, shaped, ET)
 end
 
-function _coerce_container_like(template::AbstractArray, shaped::AbstractArray)
-    ET = eltype(shaped)
+function _coerce_container_like(template::AbstractArray, shaped::AbstractArray, ::Type{ET}) where {ET}
     if ArrayInterface.ismutable(template)
         out = similar(template, ET)
         copyto!(out, shaped)
@@ -746,14 +748,17 @@ function _jac_single!(
     in_tmpl = _in_template(J)
     out_tmpl = _out_template(J)
     backend = _active_backend(J)
+    enzyme = _is_enzyme_ad(backend)
 
-    v_arg = if _is_enzyme_ad(backend) && !(v isa typeof(in_tmpl))
+    # Enzyme pairs each in-place Jacobian tangent with its primal.
+    v_arg = if enzyme && !(v isa typeof(in_tmpl))
+        T = iip ? eltype(in_tmpl) : eltype(v)
         if ArrayInterface.ismutable(in_tmpl)
-            tmp_v = _get_scratch(in_tmpl, _in_cache(J), eltype(v))
+            tmp_v = _get_scratch(in_tmpl, _in_cache(J), T)
             copyto!(tmp_v, v)
             tmp_v
         else
-            _shaped_like(in_tmpl, v, backend)
+            _shaped_like(in_tmpl, v, backend, T)
         end
     else
         size(v) == size(in_tmpl) ? v : reshape(v, size(in_tmpl))
@@ -769,8 +774,9 @@ function _jac_single!(
         v_arg = copy(v_arg)
     end
 
-    if w === v || w === J.u || w === J.fu
-        tmp_w = _get_scratch(out_tmpl, _out_cache(J), eltype(w))
+    T = enzyme ? eltype(out_tmpl) : eltype(w)
+    if w === v || w === J.u || w === J.fu || T !== eltype(w)
+        tmp_w = _get_scratch(out_tmpl, _out_cache(J), T)
         _jac_iip!(tmp_w, J, v_arg)
         copyto!(w, tmp_w)
     else
