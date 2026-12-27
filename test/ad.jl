@@ -323,9 +323,99 @@ end
         @test_throws ArgumentError J_vjp * ones(3)
         @test J_vjp' * ones(2) ≈ analytic_jac(u)' * ones(2)
 
+        # Traits follow the active direction
+        @test !has_mul(J_vjp)
+        @test !has_mul!(J_vjp)
+        @test !has_concretization(J_vjp)
+        @test_throws ArgumentError concretize(J_vjp)
+        @test has_mul(J_vjp')
+        @test has_mul!(J_vjp')
+        @test has_concretization(J_vjp')
+        @test concretize(J_vjp') ≈ analytic_jac(u)' atol = 1.0e-12
+        @test has_mul(J_jvp) && has_mul!(J_jvp) && has_concretization(J_jvp)
+        @test concretize(J_jvp) ≈ analytic_jac(u) atol = 1.0e-12
+
         # Zygote does not support in-place pushforward/pullback
         @test_throws ArgumentError JacobianOperator(
             f_iip!, AutoZygote(), u, zeros(2); vjp_backend = AutoZygote()
         )
+    end
+
+    @testset "State ownership and update types" begin
+        u1 = [1.5, -0.7, 2.0]
+        u2 = [-0.5, 1.3, 0.2]
+        v = [0.4, -1.2, 0.5]
+        fu1 = zeros(2)
+        f_iip!(fu1, u1)
+
+        @testset "update_coefficients does not alias the caller state" for J in (
+                JacobianOperator(f_oop, AutoForwardDiff(), u1),
+                JacobianOperator(f_iip!, AutoForwardDiff(), u1, fu1),
+                JacobianOperator(f_oop, AutoForwardDiff(), u1)',
+            )
+            u_in = [3.0, -1.0, 0.5]
+            u_in_orig = copy(u_in)
+            J1 = update_coefficients(J, u_in, nothing, nothing)
+            @test J1.u !== u_in
+            update_coefficients!(J1, u2, nothing, nothing)
+            @test u_in == u_in_orig
+            ref = size(J1) == (2, 3) ? analytic_jac(u2) : analytic_jac(u2)'
+            @test Matrix(J1) ≈ ref atol = 1.0e-12
+        end
+
+        H = HessianOperator(x -> sum(x .^ 4), AutoForwardDiff(), [1.0, 2.0])
+        u_in = [3.0, 4.0]
+        H1 = update_coefficients(H, u_in, nothing, nothing)
+        @test H1.u !== u_in
+        update_coefficients!(H1, [5.0, 6.0], nothing, nothing)
+        @test u_in == [3.0, 4.0]
+        @test H1 * ones(2) ≈ 12 .* [25.0, 36.0] atol = 1.0e-12
+
+        @testset "In-place update with same-size state of another type" begin
+            J = JacobianOperator(f_iip!, AutoForwardDiff(), u1, fu1)
+            buf = [0.0; u2; 0.0]
+            for Ju in (J, J')
+                ref = size(Ju) == (2, 3) ? analytic_jac(u2) : analytic_jac(u2)'
+                Jv = update_coefficients(Ju, view(buf, 2:4), nothing, nothing)
+                @test Matrix(Jv) ≈ ref atol = 1.0e-12
+                Jf = update_coefficients(Ju, Float32.(u2), nothing, nothing)
+                @test Matrix(Jf) ≈ ref atol = 1.0e-5
+            end
+            @test_throws DimensionMismatch update_coefficients(J, ones(4), nothing, nothing)
+
+            # Differentiate through the state of an in-place operator
+            g(u) = sum(update_coefficients(J, u, nothing, nothing) * v)
+            @test ForwardDiff.gradient(g, u1) ≈ ForwardDiff.gradient(u -> sum(analytic_jac(u) * v), u1) atol = 1.0e-10
+        end
+
+        @testset "Lazy operator keeps the fu prototype" begin
+            fu_proto = zeros(2)
+            J = JacobianOperator(f_oop, AutoForwardDiff(); fu = fu_proto)
+            @test J.fu == fu_proto
+            @test J.fu !== fu_proto
+            @test copy(J).fu == fu_proto
+            J1 = update_coefficients(J, u1, nothing, nothing)
+            @test J1 * v ≈ analytic_jac(u1) * v atol = 1.0e-12
+            @test J1.fu == fu_proto
+            @test size(J1) == (2, 3)
+        end
+
+        @testset "Input tangent aliasing the internal output buffer" for (jb, vb) in (
+                (AutoForwardDiff(), AutoForwardDiff()),
+            )
+            f_sq!(y, x) = (y[1] = x[1]^2 * x[2]; y[2] = sin(x[2]) + 3 * x[3]; y[3] = x[1] * x[3]; nothing)
+            u = [1.5, -0.7, 2.0]
+            y0 = zeros(3)
+            f_sq!(y0, u)
+            Jsq = JacobianOperator(f_sq!, jb, u, y0; vjp_backend = vb)
+            M = Matrix(Jsq)
+            for Jx in (Jsq, Jsq')
+                Mx = Jx === Jsq ? M : M'
+                Jx.fu .= [0.3, -1.1, 0.7]
+                vin = copy(Jx.fu)
+                out = zeros(3)
+                @test mul!(out, Jx, Jx.fu) ≈ Mx * vin atol = 1.0e-12
+            end
+        end
     end
 end

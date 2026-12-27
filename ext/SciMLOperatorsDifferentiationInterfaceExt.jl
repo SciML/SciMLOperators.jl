@@ -218,10 +218,11 @@ function SciMLOperators.update_coefficients(H::ADHessianOperator, u, p, t; kwarg
         return SciMLOperators.HessianOperator(H.f, H.backend, u)
     end
     if typeof(u) === typeof(H.u) && size(u) == size(H.u)
+        u_new = _copy_if_mutable(u)
         return ADHessianOperator{
-            eltype(u), typeof(H.f), typeof(H.backend), typeof(u), typeof(H.prep), Nothing,
+            eltype(u), typeof(H.f), typeof(H.backend), typeof(u_new), typeof(H.prep), Nothing,
         }(
-            H.f, H.backend, u, H.prep, nothing
+            H.f, H.backend, u_new, H.prep, nothing
         )
     end
     return SciMLOperators.HessianOperator(H.f, H.backend, u)
@@ -430,11 +431,12 @@ function SciMLOperators.JacobianOperator(
     ) where {F}
     u === nothing || return SciMLOperators.JacobianOperator(f, jvp_backend, u; vjp_backend, fu)
     jb, vb = _validate_jac_backends(jvp_backend, vjp_backend)
+    fu_stored = _copy_if_mutable(fu)
     return ADJacobianOperator{
         false, Any, JVPMode, F, typeof(jb), typeof(vb),
-        Nothing, Nothing, Nothing, Nothing, Nothing,
+        Nothing, typeof(fu_stored), Nothing, Nothing, Nothing,
     }(
-        JVPMode(), f, jb, vb, nothing, nothing, nothing, nothing, nothing
+        JVPMode(), f, jb, vb, nothing, fu_stored, nothing, nothing, nothing
     )
 end
 
@@ -493,13 +495,13 @@ end
 # Traits
 SciMLOperators.islinear(::ADJacobianOperator) = true
 SciMLOperators.isconstant(::ADJacobianOperator) = false
-SciMLOperators.has_mul(::ADJacobianOperator) = true
-SciMLOperators.has_mul!(J::ADJacobianOperator) = !isnothing(J.u)
+SciMLOperators.has_mul(J::ADJacobianOperator) = !isnothing(_active_backend(J))
+SciMLOperators.has_mul!(J::ADJacobianOperator) = !isnothing(J.u) && !isnothing(_active_backend(J))
 function SciMLOperators.has_adjoint(J::ADJacobianOperator)
     return J.mode isa JVPMode ? !isnothing(J.vjp_backend) : !isnothing(J.jvp_backend)
 end
 SciMLOperators.isconvertible(::ADJacobianOperator) = false
-SciMLOperators.has_concretization(J::ADJacobianOperator) = !isnothing(J.u)
+SciMLOperators.has_concretization(J::ADJacobianOperator) = !isnothing(J.u) && !isnothing(_active_backend(J))
 
 function Base.adjoint(J::ADJacobianOperator)
     if J.mode isa JVPMode && J.vjp_backend === nothing
@@ -549,7 +551,9 @@ end
 
 function Base.copy(J::ADJacobianOperator{iip}) where {iip}
     if J.u === nothing
-        J_new = SciMLOperators.JacobianOperator(J.f, J.jvp_backend; vjp_backend = J.vjp_backend)
+        J_new = SciMLOperators.JacobianOperator(
+            J.f, J.jvp_backend; vjp_backend = J.vjp_backend, fu = J.fu
+        )
         return J.mode isa JVPMode ? J_new : _with_mode(J_new, J.mode)
     end
     J_new = if iip
@@ -581,24 +585,31 @@ function SciMLOperators.update_coefficients(
     ) where {iip, T}
     u === nothing && return J
     if J.u === nothing
-        J_new = SciMLOperators.JacobianOperator(J.f, J.jvp_backend, u; vjp_backend = J.vjp_backend)
+        J_new = SciMLOperators.JacobianOperator(
+            J.f, J.jvp_backend, u; vjp_backend = J.vjp_backend, fu = J.fu
+        )
         return J.mode isa JVPMode ? J_new : _with_mode(J_new, J.mode)
     end
     if typeof(u) === typeof(J.u) && size(u) == size(J.u)
+        u_new = _copy_if_mutable(u)
         fu_new = iip ? copy(J.fu) : J.fu
         return ADJacobianOperator{
             iip, T, typeof(J.mode), typeof(J.f), typeof(J.jvp_backend), typeof(J.vjp_backend),
-            typeof(u), typeof(fu_new), typeof(J.jvp_prep), typeof(J.vjp_prep), Nothing,
+            typeof(u_new), typeof(fu_new), typeof(J.jvp_prep), typeof(J.vjp_prep), Nothing,
         }(
-            J.mode, J.f, J.jvp_backend, J.vjp_backend, u, fu_new,
+            J.mode, J.f, J.jvp_backend, J.vjp_backend, u_new, fu_new,
             J.jvp_prep, J.vjp_prep, nothing
         )
     end
     J_new = if iip
-        throw(
+        size(u) == size(J.u) || throw(
             DimensionMismatch(
                 lazy"in-place JacobianOperator expects state of size $(size(J.u)), got $(size(u))"
             )
+        )
+        fu_new = similar(J.fu, promote_type(eltype(J.fu), eltype(u)))
+        SciMLOperators.JacobianOperator(
+            J.f, J.jvp_backend, u, fu_new; vjp_backend = J.vjp_backend
         )
     else
         SciMLOperators.JacobianOperator(J.f, J.jvp_backend, u; vjp_backend = J.vjp_backend)
@@ -752,6 +763,10 @@ function _jac_single!(
         res = _jac_oop(J, v_arg)
         copyto!(w, res)
         return w
+    end
+
+    if v_arg === J.fu || v === J.fu
+        v_arg = copy(v_arg)
     end
 
     if w === v || w === J.u || w === J.fu
