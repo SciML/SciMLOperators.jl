@@ -4,14 +4,50 @@ using SciMLOperators: IdentityOperator,
     ScaledOperator,
     AddedOperator,
     ComposedOperator,
-    cache_operator
+    cache_operator,
+    _has_single_composed_update
 
-function apply_op!(H, w, v, u, p, t)
-    H(w, v, u, p, t)
+function apply_op!(H, w, v, u, p, t, args::Vararg{Any, N}) where {N}
+    H(w, v, u, p, t, args...)
     return nothing
 end
 
 test_apply_noalloc(H, w, v, u, p, t) = @test (@allocations apply_op!(H, w, v, u, p, t)) == 0
+
+struct AllocTestDiagonal <: SciMLOperators.AbstractSciMLOperator{Float64}
+    diagonal::Diagonal{Float64, Vector{Float64}}
+end
+
+Base.size(L::AllocTestDiagonal) = size(L.diagonal)
+LinearAlgebra.mul!(w::AbstractVecOrMat, L::AllocTestDiagonal, v::AbstractVecOrMat, args...) =
+    mul!(w, L.diagonal, v, args...)
+function SciMLOperators.update_coefficients!(L::AllocTestDiagonal, u, p, t; kwargs...)
+    fill!(L.diagonal.diag, t)
+    return nothing
+end
+
+function test_custom_composition(L, w, v, args::Vararg{Any, N}) where {N}
+    apply_op!(L, w, v, v, nothing, 2.0, args...)
+    copyto!(w, v)
+    @test (@allocated apply_op!(L, w, v, v, nothing, 2.0, args...)) == 0
+    @test w == (isempty(args) ? 8v : 4.25v)
+    return nothing
+end
+
+function count_updates!(L, w, v, u, p, t, count, args::Vararg{Any, N}) where {N}
+    count[] = 0
+    L(w, v, u, p, t, args...)
+    return count[]
+end
+
+function cached_call_allocations(L, w, v, u, p, t, args::Vararg{Any, N}) where {N}
+    L(w, v, u, p, t, args...)
+    update_coefficients!(L, u, p, t)
+    update = @allocated update_coefficients!(L, u, p, t)
+    call = @allocated L(w, v, u, p, t, args...)
+    eligible = @allocations _has_single_composed_update(L)
+    return (; update, call, eligible)
+end
 
 @testset "Allocations Check" begin
     Random.seed!(0)
@@ -120,6 +156,52 @@ test_apply_noalloc(H, w, v, u, p, t) = @test (@allocations apply_op!(H, w, v, u,
 
         allocs_call_mat = @allocations L_mat(W, V, u, p, t)
         @test allocs_call_mat <= 1
+    end
+
+    @testset "Cached custom composition" begin
+        v = collect(1.0:8.0)
+        A, B, C = ntuple(_ -> AllocTestDiagonal(Diagonal(ones(8))), 3)
+        L = cache_operator(A * B * C, v)
+        test_custom_composition(L, copy(v), v)
+        test_custom_composition(L, copy(v), v, 0.5, 0.25)
+    end
+
+    @testset "Wide composition update eligibility" begin
+        N = 32
+        n = 40
+        count = Ref(0)
+        A = MatrixOperator(
+            Diagonal(ones(N)); update_func! = (D, u, p, t) -> begin
+                count[] += 1
+                fill!(D.diag, t)
+            end
+        )
+        B = MatrixOperator(Diagonal(fill(1.01, N)))
+        ops = (A, ntuple(_ -> B, n - 1)...)
+        v = ones(N)
+        w = zeros(N)
+        u = v
+        p = nothing
+        t = 2.0
+
+        product = cache_operator(ComposedOperator(ops...), v)
+        sum_in_product = cache_operator(B * reduce(+, ops), v)
+        cases = (
+            (product, t * 1.01^(n - 1) .* v),
+            (sum_in_product, 1.01 * (t + (n - 1) * 1.01) .* v),
+        )
+
+        for (L, exact) in cases, args in ((), (0.5, 0.25))
+            fill!(w, 0)
+            @test count_updates!(L, w, v, u, p, t, count, args...) == 1
+            @test w ≈ (isempty(args) ? exact : first(args) * exact)
+            allocations = cached_call_allocations(L, w, v, u, p, t, args...)
+            @test allocations.eligible == 0
+            # Coverage instrumentation changes the apply kernels' allocations.
+            if Base.JLOptions().code_coverage == 0
+                @test allocations.call <= allocations.update
+            end
+        end
     end
 
     # Test accepted_kwargs allocations (PR #313)

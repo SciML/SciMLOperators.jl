@@ -674,11 +674,7 @@ end
         u2 = rand(N2, K)     # Update vector
         w2 = zeros(N2, K)    # Output vector
 
-        if VERSION < v"1.9-"
-            @test_broken ldiv!(w2, opAB_F, v2) ≈ AB \ v2
-        else
-            @test ldiv!(w2, opAB_F, v2) ≈ AB \ v2
-        end
+        @test ldiv!(w2, opAB_F, v2) ≈ AB \ v2
 
         v3 = rand(M3, K)     # Action vector
         u3 = rand(N3, K)     # Update vector

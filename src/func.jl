@@ -223,15 +223,6 @@ update_cache(L::FunctionOperator, new_cache) = set_cache(L, new_cache)
 # would miss. `FunctionOperator` still shares via the post-hoc path in `_deduplicate_cache`,
 # which compares buffers that have actually been allocated.
 
-function input_eltype(
-        ::FunctionOperator{
-            iip, oop, mul5, T, F, Fa, Fi, Fai, Tr, U, P, Tt, C,
-            iType, oType,
-        }
-    ) where {iip, oop, mul5, T, F, Fa, Fi, Fai, Tr, U, P, Tt, C, iType, oType}
-    return iType
-end
-
 function output_eltype(
         ::FunctionOperator{
             iip, oop, mul5, T, F, Fa, Fi, Fai, Tr, U, P, Tt, C,
