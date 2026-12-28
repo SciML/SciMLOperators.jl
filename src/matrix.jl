@@ -279,7 +279,7 @@ end
 # In-place: w is destination, v is action vector, u is update vector
 function (L::MatrixOperator)(w::AbstractVecOrMat, v::AbstractVecOrMat, u, p, t; kwargs...)
     update_coefficients!(L, u, p, t; kwargs...)
-    return mul!(w, L.A, v)
+    return mul!(w, L, v)
 end
 
 # In-place with scaling: w = α*(L*v) + β*w
@@ -287,7 +287,7 @@ Base.@constprop :aggressive function (L::MatrixOperator)(
         w::AbstractVecOrMat, v::AbstractVecOrMat, u, p, t, α, β; kwargs...
     )
     update_coefficients!(L, u, p, t; kwargs...)
-    mul!(w, L.A, v, α, β)
+    return mul!(w, L, v, α, β)
 end
 
 # TODO - add tests for MatrixOperator indexing
