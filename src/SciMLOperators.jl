@@ -366,6 +366,7 @@ include("batch.jl")
 include("func.jl")
 include("tensor.jl")
 include("woperator.jl")
+include("ad.jl")
 include("adapt.jl")
 include("precompile.jl")
 
@@ -384,6 +385,7 @@ export
     TensorSumOperator,
     WOperator,
     StaticWOperator,
+    HessianOperator,
     jacobian_stale,
     mark_jacobian_updated!,
     mark_jacobian_current!
@@ -408,7 +410,9 @@ export update_coefficients!,
 
 # Documented but not exported: core abstract types, lazy-algebra result types,
 # and developer extension hooks used through qualified access downstream.
-@public AbstractSciMLOperator, AbstractSciMLScalarOperator,
+# `JacobianOperator` is not exported because SciMLJacobianOperators exports its own
+# binding of that name, and exporting both makes unqualified calls ambiguous.
+@public JacobianOperator, AbstractSciMLOperator, AbstractSciMLScalarOperator,
     AbstractWOperator,
     ScaledOperator, AddedOperator, ComposedOperator,
     InvertedOperator, AdjointOperator, TransposedOperator,

@@ -20,6 +20,8 @@ TensorSumOperator
 kronsum
 WOperator
 SciMLOperators.StaticWOperator
+HessianOperator
+SciMLOperators.JacobianOperator
 ```
 
 ## Lazy Scalar Operator Combination
