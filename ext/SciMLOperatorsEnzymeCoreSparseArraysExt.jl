@@ -1,6 +1,6 @@
 module SciMLOperatorsEnzymeCoreSparseArraysExt
 
-using EnzymeCore: EnzymeRules, Active, Annotation, Const
+using EnzymeCore: EnzymeRules, Active, Annotation, Const, make_zero
 using LinearAlgebra: dot, mul!, rmul!
 using SciMLOperators: FilterKwargs, MatrixOperator
 using SparseArrays: SparseMatrixCSC, nonzeros, nzrange, rowvals
@@ -28,6 +28,10 @@ join_batches(::Const, dx...) = nothing
 join_batches(::Active, dx) = dx
 join_batches(::Active, dx...) = dx
 
+# Cotangent of an argument that has no effect
+no_effect(::Annotation, batches) = nothing
+no_effect(x::Active, batches) = join_batches(x, ntuple(_ -> make_zero(x.val), batches)...)
+
 """
     pullback!(dA, dv, dw, A, v, α)
 
@@ -54,19 +58,19 @@ end
 """
     scalings(αβ...)
 
-The annotated `(α, β)` of `mul!`, with their default values if they are not given.
+The annotated `(α, β)` of an operator call, with their default values if they are not given.
 """
 scalings() = (Const(true), Const(false))
 scalings(α, β) = (α, β)
 
 """
-Reverse rule for `mul!(w, L, v)` and `mul!(w, L, v, α, β)`. Since `L` is constant, its matrix is not copied, unlike in the
-rule of Enzyme for a sparse matrix.
+Reverse rule for `L(w, v, u, p, t)` and `L(w, v, u, p, t, α, β)`. Since `L` is constant, its matrix is not copied, unlike in
+the rule of Enzyme for a sparse matrix, and `u`, `p` and `t` have no effect.
 """
 function EnzymeRules.augmented_primal(
-        config::EnzymeRules.RevConfig, ::Const{typeof(mul!)}, ::Type,
-        w::Annotation{<:AbstractVecOrMat}, L::Annotation{<:ConstantSparseOperator}, v::Annotation{<:AbstractVecOrMat},
-        αβ::Annotation{<:Number}...
+        config::EnzymeRules.RevConfig, L::Annotation{<:ConstantSparseOperator}, ::Type,
+        w::Annotation{<:AbstractVecOrMat}, v::Annotation{<:AbstractVecOrMat}, u::Annotation, p::Annotation, t::Annotation,
+        αβ::Annotation{<:Number}...; kwargs...
     )
     α, β = scalings(αβ...)
     tape = (α isa Const && L isa Const ? nothing : copy(v.val), β isa Const ? nothing : copy(w.val))
@@ -78,9 +82,9 @@ function EnzymeRules.augmented_primal(
 end
 
 function EnzymeRules.reverse(
-        config::EnzymeRules.RevConfigWidth{N}, ::Const{typeof(mul!)}, ::Type, (v₀, w₀),
-        w::Annotation{<:AbstractVecOrMat}, L::Annotation{<:ConstantSparseOperator}, v::Annotation{<:AbstractVecOrMat},
-        αβ::Annotation{<:Number}...
+        config::EnzymeRules.RevConfigWidth{N}, L::Annotation{<:ConstantSparseOperator}, ::Type, (v₀, w₀),
+        w::Annotation{<:AbstractVecOrMat}, v::Annotation{<:AbstractVecOrMat}, u::Annotation, p::Annotation, t::Annotation,
+        αβ::Annotation{<:Number}...; kwargs...
     ) where {N}
     α, β = scalings(αβ...)
     dαβ = ntuple(Val(N)) do i
@@ -93,7 +97,7 @@ function EnzymeRules.reverse(
         isone(β.val) || rmul!(dw, conj(β.val))
         return isempty(αβ) ? () : map(cotangent, αβ, (dα, dβ))
     end
-    return (nothing, nothing, nothing, map(join_batches, αβ, dαβ...)...)
+    return (nothing, nothing, map(x -> no_effect(x, Val(N)), (u, p, t))..., map(join_batches, αβ, dαβ...)...)
 end
 
 end

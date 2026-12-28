@@ -32,7 +32,7 @@ end
     # `v` is overwritten after the product, and must not change the gradient
     function loss_mul(entries, v, w₀, αβ)
         w, x = copy(w₀), copy(v)
-        mul!(w, operator(entries), x, αβ[1], αβ[2])
+        operator(entries)(w, x, nothing, nothing, 0.0, αβ[1], αβ[2])
         fill!(x, 0)
         return real(dot(c, w)) + sum(abs2, w)
     end
@@ -50,7 +50,7 @@ end
 
 @testset "Sparse MatrixOperator (batches)" begin
     A, w₀, v, αβ = sprand(6, 5, 0.5), randn(6), randn(5), [0.7, -0.4]
-    f!(w, v, αβ) = (mul!(w, MatrixOperator(A), v, αβ[1], αβ[2]); nothing)
+    f!(w, v, αβ) = (MatrixOperator(A)(w, v, nothing, nothing, 0.0, αβ[1], αβ[2]); nothing)
     seeds = (randn(6), randn(6))
     dw, dv, dαβ = map(copy, seeds), (zero(v), zero(v)), (zero(αβ), zero(αβ))
     autodiff(Reverse, Const(f!), Const, BatchDuplicated(copy(w₀), dw), BatchDuplicated(v, dv), BatchDuplicated(αβ, dαβ))
@@ -59,4 +59,17 @@ end
         @test dv[i] ≈ αβ[1] * A' * seed
         @test dαβ[i] ≈ [dot(seed, A * v), dot(seed, w₀)]
     end
+end
+
+@testset "Sparse MatrixOperator (active parameters and time)" begin
+    A, c, v = sprand(6, 5, 0.5), randn(6), randn(5)
+    function loss(v, p, t)
+        w = similar(c)
+        MatrixOperator(A)(w, v, nothing, p, t)
+        return dot(c, w) * p.a * t
+    end
+    dv, dp, dt = autodiff(set_runtime_activity(Reverse), Const(loss), Active, Const(v), Active((; a = 2.0)), Active(3.0))[1]
+    @test isnothing(dv)
+    @test dp.a ≈ 3 * dot(c, A * v)
+    @test dt ≈ 2 * dot(c, A * v)
 end
