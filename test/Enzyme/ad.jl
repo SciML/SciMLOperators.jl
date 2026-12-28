@@ -8,7 +8,7 @@ import Enzyme
         return nothing
     end
 
-    J = JacobianOperator(f!, AutoEnzyme(), [2.0, -0.5], zeros(2))
+    J = SciMLOperators.JacobianOperator(f!, AutoEnzyme(), [2.0, -0.5], zeros(2))
     u, v = Float32[1.5, 1.25], Float32[0.5, -1]
     a, b = u
     ref = [2 * a * b a^2; b^2 2 * a * b]

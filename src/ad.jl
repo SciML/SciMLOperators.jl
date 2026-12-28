@@ -91,7 +91,7 @@ to avoid eager dense fusion, while `has_concretization(J)` is `true` once `u` is
 using SciMLOperators, DifferentiationInterface, ForwardDiff
 
 f(x) = x .^ 2
-J = JacobianOperator(f, AutoForwardDiff())
+J = SciMLOperators.JacobianOperator(f, AutoForwardDiff())
 
 u, v = [1.0, 2.0], [3.0, 4.0]
 J(v, u, nothing, nothing)  # [6.0, 16.0]

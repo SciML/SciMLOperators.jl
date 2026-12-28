@@ -177,7 +177,7 @@ end
             (AutoForwardDiff(), AutoZygote(), 1.0e-12),
             (AutoFiniteDiff(), AutoFiniteDiff(), 1.0e-4),
         )
-        J_lazy = JacobianOperator(f_oop, jb; vjp_backend = vb)
+        J_lazy = SciMLOperators.JacobianOperator(f_oop, jb; vjp_backend = vb)
         @test J_lazy isa SciMLOperators.AbstractSciMLOperator
         @test islinear(J_lazy)
         @test !isconstant(J_lazy)
@@ -202,7 +202,7 @@ end
         @test J_lazy(w2, v_jvp, u1, nothing, nothing) ≈ J1_ref * v_jvp atol = atol
         @test w2 ≈ J1_ref * v_jvp atol = atol
 
-        J = JacobianOperator(f_oop, jb, u1; vjp_backend = vb)
+        J = SciMLOperators.JacobianOperator(f_oop, jb, u1; vjp_backend = vb)
         @test size(J) == (2, 3)
         @test size(J') == (3, 2)
         @test size(transpose(J)) == (3, 2)
@@ -263,7 +263,7 @@ end
         f_iip!(fu1, u1)
         J1_ref = analytic_jac(u1)
 
-        J = JacobianOperator(f_iip!, jb, u1, fu1; vjp_backend = vb)
+        J = SciMLOperators.JacobianOperator(f_iip!, jb, u1, fu1; vjp_backend = vb)
         @test size(J) == (2, 3)
         @test size(J') == (3, 2)
         @test iscached(J)
@@ -309,15 +309,15 @@ end
     end
 
     @testset "One-sided backends and validation" begin
-        @test_throws ArgumentError JacobianOperator(f_oop, nothing; vjp_backend = nothing)
+        @test_throws ArgumentError SciMLOperators.JacobianOperator(f_oop, nothing; vjp_backend = nothing)
 
         u = [1.5, -0.7, 2.0]
-        J_jvp = JacobianOperator(f_oop, AutoForwardDiff(), u; vjp_backend = nothing)
+        J_jvp = SciMLOperators.JacobianOperator(f_oop, AutoForwardDiff(), u; vjp_backend = nothing)
         @test !has_adjoint(J_jvp)
         @test_throws ArgumentError adjoint(J_jvp)
         @test J_jvp * ones(3) ≈ analytic_jac(u) * ones(3)
 
-        J_vjp = JacobianOperator(f_oop, nothing, u; vjp_backend = AutoForwardDiff())
+        J_vjp = SciMLOperators.JacobianOperator(f_oop, nothing, u; vjp_backend = AutoForwardDiff())
         @test !has_adjoint(J_vjp') # J_vjp itself is in JVPMode with no jvp_backend
         @test has_adjoint(J_vjp)
         @test_throws ArgumentError J_vjp * ones(3)
@@ -336,7 +336,7 @@ end
         @test concretize(J_jvp) ≈ analytic_jac(u) atol = 1.0e-12
 
         # Zygote does not support in-place pushforward/pullback
-        @test_throws ArgumentError JacobianOperator(
+        @test_throws ArgumentError SciMLOperators.JacobianOperator(
             f_iip!, AutoZygote(), u, zeros(2); vjp_backend = AutoZygote()
         )
     end
@@ -349,9 +349,9 @@ end
         f_iip!(fu1, u1)
 
         @testset "update_coefficients does not alias the caller state" for J in (
-                JacobianOperator(f_oop, AutoForwardDiff(), u1),
-                JacobianOperator(f_iip!, AutoForwardDiff(), u1, fu1),
-                JacobianOperator(f_oop, AutoForwardDiff(), u1)',
+                SciMLOperators.JacobianOperator(f_oop, AutoForwardDiff(), u1),
+                SciMLOperators.JacobianOperator(f_iip!, AutoForwardDiff(), u1, fu1),
+                SciMLOperators.JacobianOperator(f_oop, AutoForwardDiff(), u1)',
             )
             u_in = [3.0, -1.0, 0.5]
             u_in_orig = copy(u_in)
@@ -372,7 +372,7 @@ end
         @test H1 * ones(2) ≈ 12 .* [25.0, 36.0] atol = 1.0e-12
 
         @testset "In-place update with same-size state of another type" begin
-            J = JacobianOperator(f_iip!, AutoForwardDiff(), u1, fu1)
+            J = SciMLOperators.JacobianOperator(f_iip!, AutoForwardDiff(), u1, fu1)
             buf = [0.0; u2; 0.0]
             for Ju in (J, J')
                 ref = size(Ju) == (2, 3) ? analytic_jac(u2) : analytic_jac(u2)'
@@ -390,7 +390,7 @@ end
 
         @testset "Lazy operator keeps the fu prototype" begin
             fu_proto = zeros(2)
-            J = JacobianOperator(f_oop, AutoForwardDiff(); fu = fu_proto)
+            J = SciMLOperators.JacobianOperator(f_oop, AutoForwardDiff(); fu = fu_proto)
             @test J.fu == fu_proto
             @test J.fu !== fu_proto
             @test copy(J).fu == fu_proto
@@ -407,7 +407,7 @@ end
             u = [1.5, -0.7, 2.0]
             y0 = zeros(3)
             f_sq!(y0, u)
-            Jsq = JacobianOperator(f_sq!, jb, u, y0; vjp_backend = vb)
+            Jsq = SciMLOperators.JacobianOperator(f_sq!, jb, u, y0; vjp_backend = vb)
             M = Matrix(Jsq)
             for Jx in (Jsq, Jsq')
                 Mx = Jx === Jsq ? M : M'

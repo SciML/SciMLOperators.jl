@@ -21,7 +21,7 @@ kronsum
 WOperator
 SciMLOperators.StaticWOperator
 HessianOperator
-JacobianOperator
+SciMLOperators.JacobianOperator
 ```
 
 ## Lazy Scalar Operator Combination
