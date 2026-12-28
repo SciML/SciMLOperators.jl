@@ -10,10 +10,6 @@ using SciMLOperators:
     AbstractSciMLOperator,
     TransposedOperator
 
-# ============================================================================
-# Shared helpers
-# ============================================================================
-
 _dense_ad(::Nothing) = nothing
 function _dense_ad(ad::ADTypes.AutoSparse)
     dense = ADTypes.dense_ad(ad)
@@ -47,19 +43,7 @@ function _coerce_container_like(template::AbstractArray, shaped::AbstractArray, 
     return applicable(convert, T, shaped) ? convert(T, shaped) : shaped
 end
 
-function _output_tangent_buffer(template::AbstractArray, buffer::AbstractArray, autodiff)
-    shaped = size(buffer) == size(template) ? buffer : reshape(buffer, size(template))
-    _is_enzyme_ad(autodiff) || return shaped, false
-    shaped isa typeof(template) && return shaped, false
-    if ArrayInterface.ismutable(template)
-        return similar(template, eltype(buffer)), true
-    end
-    return shaped, false
-end
-
 _copy_if_mutable(x) = ArrayInterface.ismutable(x) ? copy(x) : x
-_make_pair_cache(u::AbstractArray) = (similar(u), similar(u))
-_make_jac_cache(u::AbstractArray, fu::AbstractArray) = (similar(u), similar(fu))
 
 function _get_scratch(template::AbstractArray, cache_buf, ::Type{T}) where {T}
     if cache_buf !== nothing &&
@@ -84,55 +68,6 @@ function _materialize_matrix(L::AbstractSciMLOperator)
     return M
 end
 
-function _update_point!(target::AbstractArray, x::AbstractArray)
-    size(x) == size(target) || throw(
-        DimensionMismatch(lazy"expected state of size $(size(target)), got $(size(x))")
-    )
-    copyto!(target, x)
-    return target
-end
-
-function _prepare_hvp(f, backend::ADTypes.AbstractADType, u::AbstractArray)
-    v = _copy_if_mutable(u)
-    return DI.prepare_hvp(f, backend, u, (v,); strict = Val(false))
-end
-
-function _prepare_jvp_oop(f, backend::ADTypes.AbstractADType, u::AbstractArray)
-    v = _copy_if_mutable(u)
-    return DI.prepare_pushforward(f, backend, u, (v,); strict = Val(false))
-end
-
-function _prepare_vjp_oop(
-        f, backend::ADTypes.AbstractADType, u::AbstractArray, fu::AbstractArray
-    )
-    v = _copy_if_mutable(fu)
-    return DI.prepare_pullback(f, backend, u, (v,); strict = Val(false))
-end
-
-function _prepare_jvp_iip(
-        f!, backend::ADTypes.AbstractADType, u::AbstractArray, fu::AbstractArray
-    )
-    DI.check_inplace(backend) || throw(
-        ArgumentError(lazy"AD backend $(backend) does not support in-place functions.")
-    )
-    v = _copy_if_mutable(u)
-    return DI.prepare_pushforward(f!, fu, backend, u, (v,); strict = Val(false))
-end
-
-function _prepare_vjp_iip(
-        f!, backend::ADTypes.AbstractADType, u::AbstractArray, fu::AbstractArray
-    )
-    DI.check_inplace(backend) || throw(
-        ArgumentError(lazy"AD backend $(backend) does not support in-place functions.")
-    )
-    v = _copy_if_mutable(fu)
-    return DI.prepare_pullback(f!, fu, backend, u, (v,); strict = Val(false))
-end
-
-# ============================================================================
-# HessianOperator
-# ============================================================================
-
 mutable struct ADHessianOperator{T, F, B, U, P, C} <: AbstractSciMLOperator{T}
     const f::F
     const backend::B
@@ -141,260 +76,46 @@ mutable struct ADHessianOperator{T, F, B, U, P, C} <: AbstractSciMLOperator{T}
     cache::C
 end
 
-function SciMLOperators.HessianOperator(
-        f::F, backend::ADTypes.AbstractADType; u = nothing
-    ) where {F}
-    u === nothing || return SciMLOperators.HessianOperator(f, backend, u)
-    b = _dense_ad(backend)
-    return ADHessianOperator{Any, F, typeof(b), Nothing, Nothing, Nothing}(
-        f, b, nothing, nothing, nothing
-    )
+ADHessianOperator(f, b, u, prep, cache) =
+    ADHessianOperator{u === nothing ? Any : eltype(u), typeof(f), typeof(b), typeof(u), typeof(prep), typeof(cache)}(
+    f, b, u, prep, cache
+)
+
+function SciMLOperators.HessianOperator(f, backend::ADTypes.AbstractADType; u = nothing)
+    return u === nothing ? ADHessianOperator(f, _dense_ad(backend), nothing, nothing, nothing) :
+        SciMLOperators.HessianOperator(f, backend, u)
 end
 
-function SciMLOperators.HessianOperator(
-        f::F, backend::ADTypes.AbstractADType, u::AbstractArray{T}
-    ) where {F, T}
+function SciMLOperators.HessianOperator(f, backend::ADTypes.AbstractADType, u::AbstractArray)
     b = _dense_ad(backend)
-    u_stored = _copy_if_mutable(u)
-    prep = _prepare_hvp(f, b, u_stored)
-    cache = ArrayInterface.ismutable(u_stored) ? _make_pair_cache(u_stored) : nothing
-    return ADHessianOperator{T, F, typeof(b), typeof(u_stored), typeof(prep), typeof(cache)}(
-        f, b, u_stored, prep, cache
-    )
+    x = _copy_if_mutable(u)
+    prep = DI.prepare_hvp(f, b, x, (_copy_if_mutable(x),); strict = Val(false))
+    return ADHessianOperator(f, b, x, prep, _make_cache(x, x))
 end
 
-# Traits
-SciMLOperators.islinear(::ADHessianOperator) = true
-SciMLOperators.isconstant(::ADHessianOperator) = false
-SciMLOperators.has_mul(::ADHessianOperator) = true
-SciMLOperators.has_mul!(H::ADHessianOperator) = !isnothing(H.u)
 SciMLOperators.has_adjoint(::ADHessianOperator{T}) where {T} = T <: Real
-SciMLOperators.isconvertible(::ADHessianOperator) = false
-SciMLOperators.has_concretization(H::ADHessianOperator) = !isnothing(H.u)
-
 LinearAlgebra.issymmetric(::ADHessianOperator{T}) where {T} = T <: Real
 LinearAlgebra.ishermitian(::ADHessianOperator{T}) where {T} = T <: Real
 
 Base.adjoint(H::ADHessianOperator{T}) where {T <: Real} = H
 Base.transpose(H::ADHessianOperator{T}) where {T <: Real} = H
 
-function Base.size(H::ADHessianOperator)
-    H.u === nothing && throw(
-        ArgumentError(
-            "Size of an uninitialized HessianOperator is unknown; provide an initial point `u` or call `update_coefficients`."
-        )
-    )
-    n = length(H.u)
-    return (n, n)
-end
+Base.size(H::ADHessianOperator) = (_check_initialized(H); (length(H.u), length(H.u)))
 
-function SciMLOperators.cache_operator(H::ADHessianOperator, ::AbstractVecOrMat)
-    H.u === nothing && return H
-    H.cache !== nothing && return H
-    ArrayInterface.ismutable(H.u) || return H
-    cache = _make_pair_cache(H.u)
-    return ADHessianOperator{
-        eltype(H), typeof(H.f), typeof(H.backend), typeof(H.u), typeof(H.prep), typeof(cache),
-    }(
-        H.f, H.backend, H.u, H.prep, cache
-    )
-end
-
-function Base.copy(H::ADHessianOperator)
-    H.u === nothing && return SciMLOperators.HessianOperator(H.f, H.backend)
-    return SciMLOperators.HessianOperator(H.f, H.backend, H.u)
-end
+Base.copy(H::ADHessianOperator) = SciMLOperators.HessianOperator(H.f, H.backend; u = H.u)
 
 function Base.show(io::IO, H::ADHessianOperator)
-    return if H.u === nothing
-        print(io, "HessianOperator(uninitialized, backend = ", H.backend, ")")
-    else
-        print(io, "HessianOperator(size = ", size(H), ", backend = ", H.backend, ")")
-    end
+    state = H.u === nothing ? "uninitialized" : "size = $(size(H))"
+    return print(io, "HessianOperator(", state, ", backend = ", H.backend, ")")
 end
 
-# State updates
 function SciMLOperators.update_coefficients(H::ADHessianOperator, u, p, t; kwargs...)
     u === nothing && return H
-    if H.u === nothing
-        return SciMLOperators.HessianOperator(H.f, H.backend, u)
-    end
-    if typeof(u) === typeof(H.u) && size(u) == size(H.u)
-        u_new = _copy_if_mutable(u)
-        return ADHessianOperator{
-            eltype(u), typeof(H.f), typeof(H.backend), typeof(u_new), typeof(H.prep), Nothing,
-        }(
-            H.f, H.backend, u_new, H.prep, nothing
-        )
+    if _same_shape_type(H.u, u)
+        return ADHessianOperator(H.f, H.backend, _copy_if_mutable(u), H.prep, nothing)
     end
     return SciMLOperators.HessianOperator(H.f, H.backend, u)
 end
-
-function SciMLOperators.update_coefficients!(H::ADHessianOperator, u, p, t; kwargs...)
-    u === nothing && return nothing
-    if H.u === nothing
-        throw(
-            ArgumentError(
-                "Cannot update an uninitialized HessianOperator in-place; construct it with an initial point `u` (i.e. `HessianOperator(f, backend, u)`) or use `update_coefficients`."
-            )
-        )
-    end
-    if ArrayInterface.ismutable(H.u)
-        _update_point!(H.u, u)
-    else
-        size(u) == size(H.u) || throw(
-            DimensionMismatch(lazy"expected state of size $(size(H.u)), got $(size(u))")
-        )
-        H.u = u
-    end
-    return nothing
-end
-
-# Evaluation convenience for uninitialized operators
-function (H::ADHessianOperator{T, F, B, Nothing})(w, v, u, p, t; kwargs...) where {T, F, B}
-    return LinearAlgebra.mul!(w, SciMLOperators.update_coefficients(H, u, p, t; kwargs...), v)
-end
-
-function (H::ADHessianOperator{T, F, B, Nothing})(
-        w, v, u, p, t, α, β; kwargs...
-    ) where {T, F, B}
-    return LinearAlgebra.mul!(w, SciMLOperators.update_coefficients(H, u, p, t; kwargs...), v, α, β)
-end
-
-# Action: out-of-place
-function _check_hvp_initialized(H::ADHessianOperator)
-    H.u === nothing && throw(
-        ArgumentError(
-            "Cannot apply an uninitialized HessianOperator; provide an initial point `u`, or call `H(v, u, p, t)` / `update_coefficients(H, u, p, t)`."
-        )
-    )
-    return nothing
-end
-
-function Base.:*(H::ADHessianOperator, v::AbstractArray)
-    _check_hvp_initialized(H)
-    if v isa AbstractMatrix && size(v) != size(H.u)
-        size(v, 1) == size(H, 2) || throw(
-            DimensionMismatch(
-                lazy"operator has size $(size(H)), got matrix with $(size(v, 1)) rows"
-            )
-        )
-        T = promote_type(eltype(H), eltype(v))
-        W = similar(v, T, size(H, 1), size(v, 2))
-        LinearAlgebra.mul!(W, H, v)
-        return W
-    end
-    length(v) == size(H, 2) || throw(
-        DimensionMismatch(lazy"operator has size $(size(H)), got array of length $(length(v))")
-    )
-    v_shaped = _shaped_like(H.u, v, H.backend)
-    res = only(DI.hvp(H.f, H.prep, H.backend, H.u, (v_shaped,)))
-    return size(res) == size(v) ? res : reshape(res, size(v))
-end
-
-# Action: in-place
-function _hvp_single!(w::AbstractArray, H::ADHessianOperator, v::AbstractArray)
-    v_buf = H.cache === nothing ? nothing : H.cache[1]
-    w_buf = H.cache === nothing ? nothing : H.cache[2]
-
-    v_arg = if _is_enzyme_ad(H.backend) && !(v isa typeof(H.u))
-        if ArrayInterface.ismutable(H.u)
-            tmp_v = _get_scratch(H.u, v_buf, eltype(v))
-            copyto!(tmp_v, v)
-            tmp_v
-        else
-            _shaped_like(H.u, v, H.backend)
-        end
-    else
-        size(v) == size(H.u) ? v : reshape(v, size(H.u))
-    end
-
-    if w === v || w === H.u || !ArrayInterface.ismutable(H.u)
-        tmp_w = _get_scratch(H.u, w_buf, eltype(w))
-        if ArrayInterface.ismutable(H.u)
-            DI.hvp!(H.f, (tmp_w,), H.prep, H.backend, H.u, (v_arg,))
-            copyto!(w, tmp_w)
-        else
-            res = only(DI.hvp(H.f, H.prep, H.backend, H.u, (v_arg,)))
-            copyto!(w, res)
-        end
-    else
-        dy, copy_back = _output_tangent_buffer(H.u, w, H.backend)
-        DI.hvp!(H.f, (dy,), H.prep, H.backend, H.u, (v_arg,))
-        copy_back && copyto!(w, dy)
-    end
-    return w
-end
-
-function LinearAlgebra.mul!(w::AbstractArray, H::ADHessianOperator, v::AbstractArray)
-    _check_hvp_initialized(H)
-    if v isa AbstractMatrix && size(v) != size(H.u)
-        size(w) == size(v) || throw(
-            DimensionMismatch(lazy"destination has size $(size(w)), source has size $(size(v))")
-        )
-        size(v, 1) == size(H, 2) || throw(
-            DimensionMismatch(
-                lazy"operator has size $(size(H)), got matrix with $(size(v, 1)) rows"
-            )
-        )
-        for j in axes(v, 2)
-            _hvp_single!(view(w, :, j), H, view(v, :, j))
-        end
-        return w
-    end
-    length(v) == length(w) == size(H, 2) || throw(
-        DimensionMismatch(
-            lazy"operator has size $(size(H)), got destination length $(length(w)) and source length $(length(v))"
-        )
-    )
-    return _hvp_single!(w, H, v)
-end
-
-function LinearAlgebra.mul!(
-        w::AbstractArray, H::ADHessianOperator, v::AbstractArray, α::Number, β::Number
-    )
-    _check_hvp_initialized(H)
-    if iszero(β)
-        LinearAlgebra.mul!(w, H, v)
-        isone(α) || rmul!(w, α)
-        return w
-    end
-    if v isa AbstractMatrix && size(v) != size(H.u)
-        size(w) == size(v) || throw(
-            DimensionMismatch(lazy"destination has size $(size(w)), source has size $(size(v))")
-        )
-        size(v, 1) == size(H, 2) || throw(
-            DimensionMismatch(
-                lazy"operator has size $(size(H)), got matrix with $(size(v, 1)) rows"
-            )
-        )
-        for j in axes(v, 2)
-            LinearAlgebra.mul!(view(w, :, j), H, view(v, :, j), α, β)
-        end
-        return w
-    end
-    length(v) == length(w) == size(H, 2) || throw(
-        DimensionMismatch(
-            lazy"operator has size $(size(H)), got destination length $(length(w)) and source length $(length(v))"
-        )
-    )
-    w_buf = H.cache === nothing ? nothing : H.cache[2]
-    tmp_w = _get_scratch(H.u, w_buf, promote_type(eltype(H), eltype(v), eltype(w)))
-    _hvp_single!(tmp_w, H, v)
-    axpby!(α, vec(tmp_w), β, vec(w))
-    return w
-end
-
-function Base.convert(::Type{AbstractMatrix}, H::ADHessianOperator)
-    _check_hvp_initialized(H)
-    return _materialize_matrix(H)
-end
-
-Base.Matrix(H::ADHessianOperator) = convert(AbstractMatrix, H)
-
-# ============================================================================
-# JacobianOperator
-# ============================================================================
 
 struct JVPMode end
 struct VJPMode end
@@ -415,111 +136,66 @@ mutable struct ADJacobianOperator{iip, T, M, F, JB, VB, U, FU, JP, VP, C} <:
     cache::C
 end
 
-function _validate_jac_backends(jvp_backend, vjp_backend)
-    if jvp_backend === nothing && vjp_backend === nothing
-        throw(
-            ArgumentError(
-                "At least one of `jvp_backend` or `vjp_backend` must be provided."
-            )
-        )
+function _jacobian(::Val{iip}, mode, f, jb, vb, u, fu, jp, vp, cache) where {iip}
+    T = u === nothing ? Any : promote_type(eltype(u), eltype(fu))
+    return ADJacobianOperator{
+        iip, T, typeof(mode), typeof(f), typeof(jb), typeof(vb),
+        typeof(u), typeof(fu), typeof(jp), typeof(vp), typeof(cache),
+    }(mode, f, jb, vb, u, fu, jp, vp, cache)
+end
+
+function _prepare_jacobian(prepare::P, f::F, args, backend, u, seed) where {P, F}
+    backend === nothing && return nothing
+    isempty(args) || DI.check_inplace(backend) ||
+        throw(ArgumentError(lazy"AD backend $backend does not support in-place functions."))
+    return prepare(f, args..., backend, u, (_copy_if_mutable(seed),); strict = Val(false))
+end
+
+function _build_jacobian(iip::Val{I}, mode, f, jb, vb, u, fu) where {I}
+    (jb === nothing && vb === nothing) && throw(ArgumentError("Provide a JVP or VJP backend."))
+    jb, vb = _dense_ad(jb), _dense_ad(vb)
+    x = _copy_if_mutable(u)
+    y = if I
+        copy(fu)
+    elseif u !== nothing && fu === nothing
+        f(x)
+    else
+        _copy_if_mutable(fu)
     end
-    return _dense_ad(jvp_backend), _dense_ad(vjp_backend)
+    if u === nothing
+        return _jacobian(iip, mode, f, jb, vb, x, y, nothing, nothing, nothing)
+    end
+    args = I ? (y,) : ()
+    jp = _prepare_jacobian(DI.prepare_pushforward, f, args, jb, x, x)
+    vp = _prepare_jacobian(DI.prepare_pullback, f, args, vb, x, y)
+    cache = I ? (similar(x), similar(y)) : _make_cache(x, y)
+    return _jacobian(iip, mode, f, jb, vb, x, y, jp, vp, cache)
 end
 
-function SciMLOperators.JacobianOperator(
-        f::F, jvp_backend::Union{Nothing, ADTypes.AbstractADType};
-        vjp_backend::Union{Nothing, ADTypes.AbstractADType} = jvp_backend,
-        u = nothing, fu = nothing
-    ) where {F}
-    u === nothing || return SciMLOperators.JacobianOperator(f, jvp_backend, u; vjp_backend, fu)
-    jb, vb = _validate_jac_backends(jvp_backend, vjp_backend)
-    fu_stored = _copy_if_mutable(fu)
-    return ADJacobianOperator{
-        false, Any, JVPMode, F, typeof(jb), typeof(vb),
-        Nothing, typeof(fu_stored), Nothing, Nothing, Nothing,
-    }(
-        JVPMode(), f, jb, vb, nothing, fu_stored, nothing, nothing, nothing
-    )
+const OptionalBackend = Union{Nothing, ADTypes.AbstractADType}
+
+function SciMLOperators.JacobianOperator(f, jb::OptionalBackend; vjp_backend::OptionalBackend = jb, u::Union{Nothing, AbstractArray} = nothing, fu = nothing)
+    return _build_jacobian(Val(false), JVPMode(), f, jb, vjp_backend, u, fu)
 end
 
-function SciMLOperators.JacobianOperator(
-        f::F, jvp_backend::Union{Nothing, ADTypes.AbstractADType}, u::AbstractArray;
-        vjp_backend::Union{Nothing, ADTypes.AbstractADType} = jvp_backend,
-        fu = nothing
-    ) where {F}
-    jb, vb = _validate_jac_backends(jvp_backend, vjp_backend)
-    u_stored = _copy_if_mutable(u)
-    fu_val = fu === nothing ? f(u_stored) : _copy_if_mutable(fu)
-    T = promote_type(eltype(u_stored), eltype(fu_val))
-    jp = jb === nothing ? nothing : _prepare_jvp_oop(f, jb, u_stored)
-    vp = vb === nothing ? nothing : _prepare_vjp_oop(f, vb, u_stored, fu_val)
-    cache = (ArrayInterface.ismutable(u_stored) && ArrayInterface.ismutable(fu_val)) ?
-        _make_jac_cache(u_stored, fu_val) : nothing
-    return ADJacobianOperator{
-        false, T, JVPMode, F, typeof(jb), typeof(vb),
-        typeof(u_stored), typeof(fu_val), typeof(jp), typeof(vp), typeof(cache),
-    }(
-        JVPMode(), f, jb, vb, u_stored, fu_val, jp, vp, cache
-    )
+function SciMLOperators.JacobianOperator(f, jb::OptionalBackend, u::AbstractArray; vjp_backend::OptionalBackend = jb, fu = nothing)
+    return _build_jacobian(Val(false), JVPMode(), f, jb, vjp_backend, u, fu)
 end
 
-function SciMLOperators.JacobianOperator(
-        f!::F, jvp_backend::Union{Nothing, ADTypes.AbstractADType},
-        u::AbstractArray, fu::AbstractArray;
-        vjp_backend::Union{Nothing, ADTypes.AbstractADType} = jvp_backend
-    ) where {F}
-    jb, vb = _validate_jac_backends(jvp_backend, vjp_backend)
-    u_stored = _copy_if_mutable(u)
-    fu_stored = copy(fu)
-    T = promote_type(eltype(u_stored), eltype(fu_stored))
-    jp = jb === nothing ? nothing : _prepare_jvp_iip(f!, jb, u_stored, fu_stored)
-    vp = vb === nothing ? nothing : _prepare_vjp_iip(f!, vb, u_stored, fu_stored)
-    cache = _make_jac_cache(u_stored, fu_stored)
-    return ADJacobianOperator{
-        true, T, JVPMode, F, typeof(jb), typeof(vb),
-        typeof(u_stored), typeof(fu_stored), typeof(jp), typeof(vp), typeof(cache),
-    }(
-        JVPMode(), f!, jb, vb, u_stored, fu_stored, jp, vp, cache
-    )
+function SciMLOperators.JacobianOperator(f, jb::OptionalBackend, u::AbstractArray, fu::AbstractArray; vjp_backend::OptionalBackend = jb)
+    return _build_jacobian(Val(true), JVPMode(), f, jb, vjp_backend, u, fu)
 end
 
-# Helper constructors preserving mode
-function _with_mode(J::ADJacobianOperator{iip, T}, mode::M) where {iip, T, M}
-    return ADJacobianOperator{
-        iip, T, M, typeof(J.f), typeof(J.jvp_backend), typeof(J.vjp_backend),
-        typeof(J.u), typeof(J.fu), typeof(J.jvp_prep), typeof(J.vjp_prep), typeof(J.cache),
-    }(
-        mode, J.f, J.jvp_backend, J.vjp_backend, J.u, J.fu,
-        J.jvp_prep, J.vjp_prep, J.cache
-    )
-end
-
-# Traits
-SciMLOperators.islinear(::ADJacobianOperator) = true
-SciMLOperators.isconstant(::ADJacobianOperator) = false
-SciMLOperators.has_mul(J::ADJacobianOperator) = !isnothing(_active_backend(J))
-SciMLOperators.has_mul!(J::ADJacobianOperator) = !isnothing(J.u) && !isnothing(_active_backend(J))
 function SciMLOperators.has_adjoint(J::ADJacobianOperator)
-    return J.mode isa JVPMode ? !isnothing(J.vjp_backend) : !isnothing(J.jvp_backend)
+    return (J.mode isa JVPMode ? J.vjp_backend : J.jvp_backend) !== nothing
 end
-SciMLOperators.isconvertible(::ADJacobianOperator) = false
-SciMLOperators.has_concretization(J::ADJacobianOperator) = !isnothing(J.u) && !isnothing(_active_backend(J))
 
-function Base.adjoint(J::ADJacobianOperator)
-    if J.mode isa JVPMode && J.vjp_backend === nothing
-        throw(
-            ArgumentError(
-                "VJP backend was not provided; pass `vjp_backend` to `JacobianOperator` to evaluate the adjoint."
-            )
-        )
-    elseif J.mode isa VJPMode && J.jvp_backend === nothing
-        throw(
-            ArgumentError(
-                "JVP backend was not provided; pass `jvp_backend` to `JacobianOperator` to evaluate the adjoint."
-            )
-        )
-    end
-    return _with_mode(J, _flip_mode(J.mode))
+function Base.adjoint(J::ADJacobianOperator{iip}) where {iip}
+    SciMLOperators.has_adjoint(J) || throw(ArgumentError("Provide a backend for the adjoint direction."))
+    return _jacobian(
+        Val(iip), _flip_mode(J.mode), J.f, J.jvp_backend, J.vjp_backend,
+        J.u, J.fu, J.jvp_prep, J.vjp_prep, J.cache
+    )
 end
 
 function Base.transpose(J::ADJacobianOperator{iip, T}) where {iip, T}
@@ -528,42 +204,12 @@ function Base.transpose(J::ADJacobianOperator{iip, T}) where {iip, T}
 end
 
 function Base.size(J::ADJacobianOperator)
-    J.u === nothing && throw(
-        ArgumentError(
-            "Size of an uninitialized JacobianOperator is unknown; provide an initial point `u` or call `update_coefficients`."
-        )
-    )
-    m, n = length(J.fu), length(J.u)
-    return J.mode isa JVPMode ? (m, n) : (n, m)
-end
-
-function SciMLOperators.cache_operator(J::ADJacobianOperator{iip, T}, ::AbstractVecOrMat) where {iip, T}
-    J.u === nothing && return J
-    J.cache !== nothing && return J
-    (ArrayInterface.ismutable(J.u) && ArrayInterface.ismutable(J.fu)) || return J
-    cache = _make_jac_cache(J.u, J.fu)
-    return ADJacobianOperator{
-        iip, T, typeof(J.mode), typeof(J.f), typeof(J.jvp_backend), typeof(J.vjp_backend),
-        typeof(J.u), typeof(J.fu), typeof(J.jvp_prep), typeof(J.vjp_prep), typeof(cache),
-    }(
-        J.mode, J.f, J.jvp_backend, J.vjp_backend, J.u, J.fu,
-        J.jvp_prep, J.vjp_prep, cache
-    )
+    _check_initialized(J)
+    return (length(_out_template(J)), length(_in_template(J)))
 end
 
 function Base.copy(J::ADJacobianOperator{iip}) where {iip}
-    if J.u === nothing
-        J_new = SciMLOperators.JacobianOperator(
-            J.f, J.jvp_backend; vjp_backend = J.vjp_backend, fu = J.fu
-        )
-        return J.mode isa JVPMode ? J_new : _with_mode(J_new, J.mode)
-    end
-    J_new = if iip
-        SciMLOperators.JacobianOperator(J.f, J.jvp_backend, J.u, J.fu; vjp_backend = J.vjp_backend)
-    else
-        SciMLOperators.JacobianOperator(J.f, J.jvp_backend, J.u; vjp_backend = J.vjp_backend, fu = J.fu)
-    end
-    return J.mode isa JVPMode ? J_new : _with_mode(J_new, J.mode)
+    return _build_jacobian(Val(iip), J.mode, J.f, J.jvp_backend, J.vjp_backend, J.u, J.fu)
 end
 
 function Base.show(io::IO, J::ADJacobianOperator{iip}) where {iip}
@@ -581,98 +227,23 @@ function Base.show(io::IO, J::ADJacobianOperator{iip}) where {iip}
     end
 end
 
-# State updates
-function SciMLOperators.update_coefficients(
-        J::ADJacobianOperator{iip, T}, u, p, t; kwargs...
-    ) where {iip, T}
+function SciMLOperators.update_coefficients(J::ADJacobianOperator{iip}, u, p, t; kwargs...) where {iip}
     u === nothing && return J
-    if J.u === nothing
-        J_new = SciMLOperators.JacobianOperator(
-            J.f, J.jvp_backend, u; vjp_backend = J.vjp_backend, fu = J.fu
-        )
-        return J.mode isa JVPMode ? J_new : _with_mode(J_new, J.mode)
-    end
-    if typeof(u) === typeof(J.u) && size(u) == size(J.u)
-        u_new = _copy_if_mutable(u)
-        fu_new = iip ? copy(J.fu) : J.fu
-        return ADJacobianOperator{
-            iip, T, typeof(J.mode), typeof(J.f), typeof(J.jvp_backend), typeof(J.vjp_backend),
-            typeof(u_new), typeof(fu_new), typeof(J.jvp_prep), typeof(J.vjp_prep), Nothing,
-        }(
-            J.mode, J.f, J.jvp_backend, J.vjp_backend, u_new, fu_new,
-            J.jvp_prep, J.vjp_prep, nothing
+    if _same_shape_type(J.u, u)
+        fu = iip ? copy(J.fu) : J.fu
+        return _jacobian(
+            Val(iip), J.mode, J.f, J.jvp_backend, J.vjp_backend,
+            _copy_if_mutable(u), fu, J.jvp_prep, J.vjp_prep, nothing
         )
     end
-    J_new = if iip
-        size(u) == size(J.u) || throw(
-            DimensionMismatch(
-                lazy"in-place JacobianOperator expects state of size $(size(J.u)), got $(size(u))"
-            )
-        )
-        fu_new = similar(J.fu, promote_type(eltype(J.fu), eltype(u)))
-        SciMLOperators.JacobianOperator(
-            J.f, J.jvp_backend, u, fu_new; vjp_backend = J.vjp_backend
-        )
-    else
-        SciMLOperators.JacobianOperator(J.f, J.jvp_backend, u; vjp_backend = J.vjp_backend)
+    fu = J.fu
+    if iip
+        _check_state_size(J.u, u)
+        fu = similar(fu, promote_type(eltype(fu), eltype(u)))
+    elseif J.u !== nothing
+        fu = nothing
     end
-    return J.mode isa JVPMode ? J_new : _with_mode(J_new, J.mode)
-end
-
-function SciMLOperators.update_coefficients!(J::ADJacobianOperator, u, p, t; kwargs...)
-    u === nothing && return nothing
-    if J.u === nothing
-        throw(
-            ArgumentError(
-                "Cannot update an uninitialized JacobianOperator in-place; construct it with an initial point `u` or use `update_coefficients`."
-            )
-        )
-    end
-    if ArrayInterface.ismutable(J.u)
-        _update_point!(J.u, u)
-    else
-        size(u) == size(J.u) || throw(
-            DimensionMismatch(lazy"expected state of size $(size(J.u)), got $(size(u))")
-        )
-        J.u = u
-    end
-    return nothing
-end
-
-# Evaluation convenience for uninitialized operators
-function (J::ADJacobianOperator{false, T, M, F, JB, VB, Nothing})(
-        w, v, u, p, t; kwargs...
-    ) where {T, M, F, JB, VB}
-    return LinearAlgebra.mul!(w, SciMLOperators.update_coefficients(J, u, p, t; kwargs...), v)
-end
-
-function (J::ADJacobianOperator{false, T, M, F, JB, VB, Nothing})(
-        w, v, u, p, t, α, β; kwargs...
-    ) where {T, M, F, JB, VB}
-    return LinearAlgebra.mul!(w, SciMLOperators.update_coefficients(J, u, p, t; kwargs...), v, α, β)
-end
-
-# Helpers for active direction
-function _check_jac_initialized(J::ADJacobianOperator)
-    J.u === nothing && throw(
-        ArgumentError(
-            "Cannot apply an uninitialized JacobianOperator; provide an initial point `u`, or call `J(v, u, p, t)` / `update_coefficients(J, u, p, t)`."
-        )
-    )
-    if J.mode isa JVPMode && J.jvp_backend === nothing
-        throw(
-            ArgumentError(
-                "JVP backend was not provided; pass `jvp_backend` to `JacobianOperator`."
-            )
-        )
-    elseif J.mode isa VJPMode && J.vjp_backend === nothing
-        throw(
-            ArgumentError(
-                "VJP backend was not provided; pass `vjp_backend` to `JacobianOperator`."
-            )
-        )
-    end
-    return nothing
+    return _build_jacobian(Val(iip), J.mode, J.f, J.jvp_backend, J.vjp_backend, u, fu)
 end
 
 _in_template(J::ADJacobianOperator) = J.mode isa JVPMode ? J.u : J.fu
@@ -698,51 +269,24 @@ function _jac_iip!(dy, J::ADJacobianOperator, v_arg)
     return dy
 end
 
-# Action: out-of-place
-function Base.:*(J::ADJacobianOperator{iip}, v::AbstractArray) where {iip}
-    _check_jac_initialized(J)
-    in_tmpl = _in_template(J)
-    if v isa AbstractMatrix && size(v) != size(in_tmpl)
-        size(v, 1) == size(J, 2) || throw(
-            DimensionMismatch(
-                lazy"operator has size $(size(J)), got matrix with $(size(v, 1)) rows"
-            )
-        )
-        T = promote_type(eltype(J), eltype(v))
-        W = similar(v, T, size(J, 1), size(v, 2))
-        LinearAlgebra.mul!(W, J, v)
-        return W
-    end
-    length(v) == size(J, 2) || throw(
-        DimensionMismatch(lazy"operator has size $(size(J)), got array of length $(length(v))")
-    )
-    if iip
-        out_tmpl = _out_template(J)
-        T = promote_type(eltype(J), eltype(v))
-        w = if v isa AbstractVector && !(out_tmpl isa AbstractVector)
-            similar(v, T, size(J, 1))
-        else
-            similar(out_tmpl, T)
-        end
-        _jac_single!(w, J, v)
-        return size(w) == size(v) && size(in_tmpl) == size(out_tmpl) ? w :
-            (v isa AbstractVector ? vec(w) : w)
-    else
-        v_shaped = _shaped_like(in_tmpl, v, _active_backend(J))
-        res = _jac_oop(J, v_shaped)
-        out_tmpl = _out_template(J)
-        if v isa AbstractVector && !(res isa AbstractVector)
-            return vec(res)
-        elseif size(v) == size(in_tmpl) && size(res) == size(out_tmpl)
-            return res
-        else
-            return reshape(res, size(J, 1))
-        end
-    end
+function _apply(J::ADJacobianOperator{true}, v)
+    out = _out_template(J)
+    T = promote_type(eltype(J), eltype(v))
+    w = v isa AbstractVector && !(out isa AbstractVector) ? similar(v, T, length(out)) : similar(out, T)
+    return _apply!(w, J, v)
 end
 
-# Action: in-place
-function _jac_single!(
+function _apply(J::ADJacobianOperator{false}, v)
+    input = _in_template(J)
+    res = _jac_oop(J, _shaped_like(input, v, _active_backend(J)))
+    if v isa AbstractVector && !(res isa AbstractVector)
+        return vec(res)
+    end
+    return size(v) == size(input) && size(res) == size(_out_template(J)) ?
+        res : reshape(res, size(J, 1))
+end
+
+function _apply!(
         w::AbstractArray, J::ADJacobianOperator{iip}, v::AbstractArray
     ) where {iip}
     in_tmpl = _in_template(J)
@@ -751,18 +295,7 @@ function _jac_single!(
     enzyme = _is_enzyme_ad(backend)
 
     # Enzyme pairs each in-place Jacobian tangent with its primal.
-    v_arg = if enzyme && !(v isa typeof(in_tmpl))
-        T = iip ? eltype(in_tmpl) : eltype(v)
-        if ArrayInterface.ismutable(in_tmpl)
-            tmp_v = _get_scratch(in_tmpl, _in_cache(J), T)
-            copyto!(tmp_v, v)
-            tmp_v
-        else
-            _shaped_like(in_tmpl, v, backend, T)
-        end
-    else
-        size(v) == size(in_tmpl) ? v : reshape(v, size(in_tmpl))
-    end
+    v_arg = _seed(J, v, enzyme && iip ? eltype(in_tmpl) : eltype(v))
 
     if !iip
         res = _jac_oop(J, v_arg)
@@ -775,90 +308,171 @@ function _jac_single!(
     end
 
     T = enzyme ? eltype(out_tmpl) : eltype(w)
-    if w === v || w === J.u || w === J.fu || T !== eltype(w)
-        tmp_w = _get_scratch(out_tmpl, _out_cache(J), T)
-        _jac_iip!(tmp_w, J, v_arg)
-        copyto!(w, tmp_w)
+    dy, copy_back = _destination(w, v, J, out_tmpl, T)
+    _jac_iip!(dy, J, v_arg)
+    copy_back && copyto!(w, dy)
+    return w
+end
+
+const ADOperator = Union{ADHessianOperator, ADJacobianOperator}
+const LazyADOperator = Union{
+    ADHessianOperator{T, F, B, Nothing} where {T, F, B},
+    ADJacobianOperator{false, T, M, F, JB, VB, Nothing} where {T, M, F, JB, VB},
+}
+
+_make_cache(x, y) = ArrayInterface.ismutable(x) && ArrayInterface.ismutable(y) ?
+    (similar(x), similar(y)) : nothing
+_same_shape_type(old, u) = typeof(old) === typeof(u) && size(old) == size(u)
+_check_state_size(old, u) = size(old) == size(u) ||
+    throw(DimensionMismatch(lazy"expected state of size $(size(old)), got $(size(u))"))
+_check_initialized(L::ADOperator) = L.u !== nothing ||
+    throw(ArgumentError("Provide an initial point or call update_coefficients before applying the operator."))
+
+_in_template(H::ADHessianOperator) = H.u
+_out_template(H::ADHessianOperator) = H.u
+_active_backend(H::ADHessianOperator) = H.backend
+_in_cache(H::ADHessianOperator) = H.cache === nothing ? nothing : H.cache[1]
+_out_cache(H::ADHessianOperator) = H.cache === nothing ? nothing : H.cache[2]
+_aliases_state(H::ADHessianOperator, w) = w === H.u
+_aliases_state(J::ADJacobianOperator, w) = w === J.u || w === J.fu
+
+SciMLOperators.islinear(::ADOperator) = true
+SciMLOperators.isconstant(::ADOperator) = false
+SciMLOperators.isconvertible(::ADOperator) = false
+SciMLOperators.has_mul(L::ADOperator) = _active_backend(L) !== nothing
+SciMLOperators.has_mul!(L::ADOperator) = L.u !== nothing && SciMLOperators.has_mul(L)
+SciMLOperators.has_concretization(L::ADOperator) = SciMLOperators.has_mul!(L)
+
+function _cache(L::ADHessianOperator, c)
+    return ADHessianOperator(L.f, L.backend, L.u, L.prep, c)
+end
+
+function _cache(J::ADJacobianOperator{iip}, c) where {iip}
+    return _jacobian(
+        Val(iip), J.mode, J.f, J.jvp_backend, J.vjp_backend,
+        J.u, J.fu, J.jvp_prep, J.vjp_prep, c
+    )
+end
+
+function SciMLOperators.cache_operator(L::ADOperator, ::AbstractVecOrMat)
+    (L.u === nothing || L.cache !== nothing) && return L
+    c = _make_cache(_in_template(L), _out_template(L))
+    return c === nothing ? L : _cache(L, c)
+end
+
+function SciMLOperators.update_coefficients!(L::ADOperator, u, p, t; kwargs...)
+    u === nothing && return nothing
+    _check_initialized(L)
+    _check_state_size(L.u, u)
+    if ArrayInterface.ismutable(L.u)
+        copyto!(L.u, u)
     else
-        dy, copy_back = _output_tangent_buffer(out_tmpl, w, backend)
-        _jac_iip!(dy, J, v_arg)
-        copy_back && copyto!(w, dy)
+        L.u = u
     end
+    return nothing
+end
+
+function (L::LazyADOperator)(w, v, u, p, t; kwargs...)
+    return LinearAlgebra.mul!(w, SciMLOperators.update_coefficients(L, u, p, t; kwargs...), v)
+end
+
+function (L::LazyADOperator)(w, v, u, p, t, α, β; kwargs...)
+    return LinearAlgebra.mul!(w, SciMLOperators.update_coefficients(L, u, p, t; kwargs...), v, α, β)
+end
+
+function _destination(w, v, L, out, T)
+    shaped = size(w) == size(out) ? w : reshape(w, size(out))
+    if w === v || _aliases_state(L, w) || T !== eltype(w) ||
+            (_is_enzyme_ad(_active_backend(L)) && !(shaped isa typeof(out)) && ArrayInterface.ismutable(out))
+        return _get_scratch(out, _out_cache(L), T), true
+    end
+    return shaped, false
+end
+
+function _apply(H::ADHessianOperator, v)
+    arg = _shaped_like(H.u, v, H.backend)
+    res = only(DI.hvp(H.f, H.prep, H.backend, H.u, (arg,)))
+    return size(res) == size(v) ? res : reshape(res, size(v))
+end
+
+function _apply!(w, H::ADHessianOperator, v)
+    if !ArrayInterface.ismutable(H.u)
+        copyto!(w, _apply(H, v))
+        return w
+    end
+    arg = _seed(H, v, eltype(v))
+    dy, copy_back = _destination(w, v, H, H.u, eltype(w))
+    DI.hvp!(H.f, (dy,), H.prep, H.backend, H.u, (arg,))
+    copy_back && copyto!(w, dy)
     return w
 end
 
-function LinearAlgebra.mul!(w::AbstractArray, J::ADJacobianOperator, v::AbstractArray)
-    _check_jac_initialized(J)
-    in_tmpl = _in_template(J)
-    if v isa AbstractMatrix && size(v) != size(in_tmpl)
-        size(w) == (size(J, 1), size(v, 2)) || throw(
-            DimensionMismatch(
-                lazy"destination has size $(size(w)), expected $((size(J, 1), size(v, 2)))"
-            )
-        )
-        size(v, 1) == size(J, 2) || throw(
-            DimensionMismatch(
-                lazy"operator has size $(size(J)), got matrix with $(size(v, 1)) rows"
-            )
-        )
-        for j in axes(v, 2)
-            _jac_single!(view(w, :, j), J, view(v, :, j))
-        end
-        return w
+function _seed(L, v, T)
+    input = _in_template(L)
+    backend = _active_backend(L)
+    if _is_enzyme_ad(backend) && !(v isa typeof(input)) && ArrayInterface.ismutable(input)
+        b = _get_scratch(input, _in_cache(L), T)
+        copyto!(b, v)
+        return b
     end
-    (length(v) == size(J, 2) && length(w) == size(J, 1)) || throw(
-        DimensionMismatch(
-            lazy"operator has size $(size(J)), got destination length $(length(w)) and source length $(length(v))"
-        )
-    )
-    return _jac_single!(w, J, v)
+    return _shaped_like(input, v, backend, T)
 end
 
-function LinearAlgebra.mul!(
-        w::AbstractArray, J::ADJacobianOperator, v::AbstractArray, α::Number, β::Number
-    )
-    _check_jac_initialized(J)
+_isbatch(L, v) = v isa AbstractMatrix && size(v) != size(_in_template(L))
+
+function _check_action(L, v)
+    _check_initialized(L)
+    SciMLOperators.has_mul(L) || throw(ArgumentError("Provide a backend for this operator direction."))
+    n = _isbatch(L, v) ? size(v, 1) : length(v)
+    return n == size(L, 2) || throw(DimensionMismatch(lazy"operator has size $(size(L)), got input dimension $n"))
+end
+
+function Base.:*(L::ADOperator, v::AbstractArray)
+    _check_action(L, v)
+    _isbatch(L, v) || return _apply(L, v)
+    w = similar(v, promote_type(eltype(L), eltype(v)), size(L, 1), size(v, 2))
+    return LinearAlgebra.mul!(w, L, v)
+end
+
+function _scaled_apply!(w, L, v, α, β)
     if iszero(β)
-        LinearAlgebra.mul!(w, J, v)
+        _apply!(w, L, v)
         isone(α) || rmul!(w, α)
-        return w
+    else
+        tmp = _get_scratch(
+            _out_template(L), _out_cache(L),
+            promote_type(eltype(L), eltype(v), eltype(w))
+        )
+        _apply!(tmp, L, v)
+        axpby!(α, vec(tmp), β, vec(w))
     end
-    in_tmpl = _in_template(J)
-    if v isa AbstractMatrix && size(v) != size(in_tmpl)
-        size(w) == (size(J, 1), size(v, 2)) || throw(
-            DimensionMismatch(
-                lazy"destination has size $(size(w)), expected $((size(J, 1), size(v, 2)))"
-            )
-        )
-        size(v, 1) == size(J, 2) || throw(
-            DimensionMismatch(
-                lazy"operator has size $(size(J)), got matrix with $(size(v, 1)) rows"
-            )
-        )
-        for j in axes(v, 2)
-            LinearAlgebra.mul!(view(w, :, j), J, view(v, :, j), α, β)
-        end
-        return w
-    end
-    (length(v) == size(J, 2) && length(w) == size(J, 1)) || throw(
-        DimensionMismatch(
-            lazy"operator has size $(size(J)), got destination length $(length(w)) and source length $(length(v))"
-        )
-    )
-    out_tmpl = _out_template(J)
-    tmp_w = _get_scratch(
-        out_tmpl, _out_cache(J), promote_type(eltype(J), eltype(v), eltype(w))
-    )
-    _jac_single!(tmp_w, J, v)
-    axpby!(α, vec(tmp_w), β, vec(w))
     return w
 end
 
-function Base.convert(::Type{AbstractMatrix}, J::ADJacobianOperator)
-    _check_jac_initialized(J)
-    return _materialize_matrix(J)
+function LinearAlgebra.mul!(w::AbstractArray, L::ADOperator, v::AbstractArray)
+    return LinearAlgebra.mul!(w, L, v, true, false)
 end
 
-Base.Matrix(J::ADJacobianOperator) = convert(AbstractMatrix, J)
+function LinearAlgebra.mul!(w::AbstractArray, L::ADOperator, v::AbstractArray, α::Number, β::Number)
+    _check_action(L, v)
+    m = size(L, 1)
+    if _isbatch(L, v)
+        size(w) == (m, size(v, 2)) || throw(DimensionMismatch(lazy"invalid batch destination size $(size(w))"))
+        for j in axes(v, 2)
+            _scaled_apply!(view(w, :, j), L, view(v, :, j), α, β)
+        end
+    else
+        length(w) == m || throw(DimensionMismatch(lazy"expected destination length $m, got $(length(w))"))
+        _scaled_apply!(w, L, v, α, β)
+    end
+    return w
+end
+
+function Base.convert(::Type{AbstractMatrix}, L::ADOperator)
+    _check_initialized(L)
+    return _materialize_matrix(L)
+end
+
+Base.Matrix(L::ADOperator) = convert(AbstractMatrix, L)
 
 end
