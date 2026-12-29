@@ -756,6 +756,67 @@ end
     end
 end
 
+@testset "TensorProductOperator out-of-place batching" begin
+    A = ComplexF32[1 + im 2; 3 4 - im]
+    B = Float32[1 2; 3 4; 5 6]
+    D = Diagonal(Float32[2, 3])
+    I₂ = Matrix{Float32}(I, 2, 2)
+    f(v::AbstractVector, u, p, t) = B * v
+    F = FunctionOperator(f, ones(Float32, 2), ones(Float32, 3); ifcache = false, islinear = true)
+
+    for (L, reference) in (
+            (TensorProductOperator(A, B), kron(A, B)),
+            (TensorProductOperator(IdentityOperator(2), D), kron(I₂, D)),
+            (TensorProductOperator(A, D, 2.0f0 * MatrixOperator(B)), kron(A, D, 2.0f0 * B)),
+            (TensorProductOperator(A, F), kron(A, B)),
+            (TensorProductOperator(A, D, F), kron(A, D, B)),
+        )
+        v = Float32.(1:size(L, 2))
+        for input in (v, reshape(v, :, 1), hcat(v, -v))
+            result = L * input
+            expected = reference * input
+            @test result ≈ expected
+            @test size(result) == size(expected)
+            @test eltype(result) === eltype(expected)
+        end
+        @test_throws ArgumentError L * zeros(Float32, size(L, 2), 0)
+        @test_throws DimensionMismatch L * zeros(Float32, size(L, 2) + 1)
+    end
+
+    L = TensorProductOperator(IdentityOperator(2), D)
+    v = sparsevec(Float32[1, 0, 0, 2])
+    @test L * v isa Vector{Float32}
+    @test L * v == kron(I₂, D) * v
+
+    L = TensorProductOperator(IdentityOperator(2), sparse(D))
+    @test issparse(parent(L * v))
+    @test L * v == kron(I₂, D) * v
+
+    mask_op = TensorProductOperator(IdentityOperator(2), Diagonal([true, true]))
+    values = [11, 12, 13, 14]
+    mask = mask_op * fill(true, 4)
+    @test eltype(mask) === Bool
+    @test values[mask] == values
+    masks = mask_op * fill(true, 4, 2)
+    @test eltype(masks) === Bool
+    @test all(mask -> values[mask] == values, eachcol(masks))
+
+    A_rect, B_rect, C_rect = randn(4, 4), randn(1, 8), randn(16, 4)
+    L_rect = TensorProductOperator(A_rect, TensorProductOperator(B_rect, C_rect))
+    V = randn(4 * 8 * 4, 3)
+    basis = kron(A_rect, B_rect)
+    for v in (V[:, 1], V)
+        reference = stack(vec(C_rect * reshape(col, 4, :) * transpose(basis)) for col in eachcol(v))
+        @test L_rect * v ≈ reshape(reference, size(L_rect, 1), size(v)[2:end]...)
+    end
+
+    dense_tensor = TensorProductOperator(IdentityOperator(24), randn(24, 24))
+    X = randn(576, 32)
+    tensor_application_bytes(op, x) = @allocated op * x
+    output = dense_tensor * X
+    @test tensor_application_bytes(dense_tensor, X) < 2 * sizeof(output)
+end
+
 @testset "TensorProductOperator cache size, square = $square" for square in [false, true]
     m1, m2 = 3, 7
     n1, n2 = square ? (m1, m2) : (5, 11)
