@@ -290,12 +290,8 @@ Base.@constprop :aggressive function (L::MatrixOperator)(
     mul!(w, L.A, v, α, β)
 end
 
-"""
-    adjoint_product!(dA, A, y, x, α)
-
-Return `A' * y`, and add `α * y * x'` to the stored entries of `dA` (`nothing` to skip it). These are the two products in the
-reverse rule of `A * x`. Matrices that don't store all their entries need their own method.
-"""
+# Return `A' * y`, and add `α * y * x'` to the stored entries of `dA` (`nothing` to skip it). These are the two products in the
+# reverse rule of `A * x`. Matrices that don't store all their entries need their own method.
 adjoint_product!(::Nothing, A, y, x, α) = A' * y
 function adjoint_product!(dA::DenseMatrix, A, y, x, α)
     mul!(dA, y, x', α, true)
