@@ -22,4 +22,21 @@ function SparseArrays.sparse(L::SciMLOperators.NullOperator)
 end
 SparseArrays.sparse(L::SciMLOperators.TensorSumOperator) = sum(sparse, L.products)
 
+# Both products in a single pass over the stored entries
+function SciMLOperators.adjoint_product!(dA::SparseArrays.SparseMatrixCSC, A::SparseArrays.SparseMatrixCSC, y, x, α)
+    rows, vals, dvals = SparseArrays.rowvals(A), SparseArrays.nonzeros(A), SparseArrays.nonzeros(dA)
+    Aᴴy = similar(x)
+    @inbounds for k in axes(x, 2), j in axes(A, 2)
+        αx̄ = α * conj(x[j, k])
+        s = zero(eltype(Aᴴy))
+        @simd for i in SparseArrays.nzrange(A, j)
+            yᵢ = y[rows[i], k]
+            s += conj(vals[i]) * yᵢ
+            dvals[i] += yᵢ * αx̄
+        end
+        Aᴴy[j, k] = s
+    end
+    return Aᴴy
+end
+
 end

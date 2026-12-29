@@ -1,4 +1,4 @@
-using SciMLOperators, Enzyme, LinearAlgebra, Random, SparseArrays, Test
+using SciMLOperators, Enzyme, JLArrays, LinearAlgebra, Random, SparseArrays, Test
 
 Random.seed!(0)
 
@@ -21,22 +21,27 @@ function test_gradient(f, args...; mode)
     return nothing
 end
 
-@testset "Sparse MatrixOperator ($T, size(v) = $((5, cols...)), runtime_activity = $runtime_activity)" for
-    T in (Float64, ComplexF64), cols in ((), (3,)), runtime_activity in (false, true)
+entries(A::DenseMatrix) = vec(A)
+entries(A::SparseMatrixCSC) = nonzeros(A)
+with_entries(A::DenseMatrix, x) = reshape(x, size(A))
+with_entries(A::SparseMatrixCSC, x) = SparseMatrixCSC(size(A)..., A.colptr, A.rowval, x)
+
+@testset "$matrix MatrixOperator ($T, size(v) = $((5, cols...)), runtime_activity = $runtime_activity)" for
+    (matrix, random) in (("Dense", randn), ("Sparse", (T, m, n) -> sprandn(T, m, n, 0.5))),
+        T in (Float64, ComplexF64), cols in ((), (3,)), runtime_activity in (false, true)
 
     mode = set_runtime_activity(Reverse, runtime_activity)
-    A = sprand(T, 6, 5, 0.5)
+    A = random(T, 6, 5)
     w₀, c, v = randn(T, 6, cols...), randn(T, 6, cols...), randn(T, 5, cols...)
-    operator(entries) = MatrixOperator(SparseMatrixCSC(size(A)..., A.colptr, A.rowval, entries))
 
     # `v` is overwritten after the product, and must not change the gradient
-    function loss_mul(entries, v, w₀, αβ)
+    function loss_mul(a, v, w₀, αβ)
         w, x = copy(w₀), copy(v)
-        operator(entries)(w, x, nothing, nothing, 0.0, αβ[1], αβ[2])
+        MatrixOperator(with_entries(A, a))(w, x, nothing, nothing, 0.0, αβ[1], αβ[2])
         fill!(x, 0)
         return real(dot(c, w)) + sum(abs2, w)
     end
-    test_gradient(loss_mul, nonzeros(A), v, w₀, [0.7, -0.4]; mode)
+    test_gradient(loss_mul, entries(A), v, w₀, [0.7, -0.4]; mode)
 
     # Sum of a constant and of a scaled operator, as in a linear ODE with parameters
     function loss_sum(v, p)
@@ -48,8 +53,8 @@ end
     test_gradient(loss_sum, v, [0.3]; mode)
 end
 
-@testset "Sparse MatrixOperator (batches)" begin
-    A, w₀, v, αβ = sprand(6, 5, 0.5), randn(6), randn(5), [0.7, -0.4]
+@testset "$matrix MatrixOperator (batches)" for (matrix, A) in (("Dense", randn(6, 5)), ("Sparse", sprandn(6, 5, 0.5)))
+    w₀, v, αβ = randn(6), randn(5), [0.7, -0.4]
     f!(w, v, αβ) = (MatrixOperator(A)(w, v, nothing, nothing, 0.0, αβ[1], αβ[2]); nothing)
     seeds = (randn(6), randn(6))
     dw, dv, dαβ = map(copy, seeds), (zero(v), zero(v)), (zero(αβ), zero(αβ))
@@ -61,7 +66,7 @@ end
     end
 end
 
-@testset "Sparse MatrixOperator (active parameters and time)" begin
+@testset "MatrixOperator (active parameters and time)" begin
     A, c, v = sprand(6, 5, 0.5), randn(6), randn(5)
     function loss(v, p, t)
         w = similar(c)
@@ -72,4 +77,47 @@ end
     @test isnothing(dv)
     @test dp.a ≈ 3 * dot(c, A * v)
     @test dt ≈ 2 * dot(c, A * v)
+end
+
+# These operators don't use the rule, and must not be affected by it
+@testset "$name (matrix with derivative = $active)" for (name, L, T) in (
+            ("Real sparse matrix with complex vectors", MatrixOperator(sprandn(5, 5, 0.5)), ComplexF64),
+            ("Diagonal matrix", MatrixOperator(Diagonal(randn(5))), Float64),
+            ("Matrix with an update function", MatrixOperator(zeros(5, 5); update_func! = (A, u, p, t) -> (A .= p[1])), Float64),
+        ),
+        active in (false, true)
+
+    c, v, p = randn(T, 5), randn(T, 5), [0.5]
+    dv = zero(v)
+    f!(w, v, p, L) = (L(w, v, nothing, p, 0.0); nothing)
+    dL = active ? Duplicated(L, make_zero(L)) : Const(L)
+    autodiff(set_runtime_activity(Reverse), Const(f!), Const, Duplicated(zero(c), copy(c)), Duplicated(v, dv), Duplicated(p, zero(p)), dL)
+    update_coefficients!(L, nothing, p, 0.0)
+    @test dv ≈ L.A' * c
+end
+
+# `JLArray` runs the code of a GPU array on the CPU, and doesn't allow indexing single elements. It has no sparse product
+const JLSparse = Union{JLSparseMatrixCSC, JLSparseMatrixCSR}
+cpu(A::JLSparse) = SparseMatrixCSC(A)
+cpu(A::Adjoint) = cpu(parent(A))'
+for M in (JLSparse, Adjoint{<:Any, <:JLSparse})
+    @eval LinearAlgebra.mul!(w::JLArray, A::$M, v::JLArray, α::Number, β::Number) = copyto!(w, mul!(Array(w), cpu(A), Array(v), α, β))
+end
+
+@testset "GPU MatrixOperator ($(nameof(typeof(A))), $T, size(v) = $((5, cols...)))" for
+    T in (Float64, ComplexF64), cols in ((), (3,)),
+        A in (JLArray(randn(T, 6, 5)), JLSparseMatrixCSC(sprandn(T, 6, 5, 0.5)), JLSparseMatrixCSR(sprandn(T, 6, 5, 0.5)))
+
+    seed, w₀, v, αβ = randn(T, 6, cols...), randn(T, 6, cols...), randn(T, 5, cols...), [0.7, -0.4]
+    f!(w, v, αβ, L) = (L(w, v, nothing, nothing, 0.0, αβ[1], αβ[2]); nothing)
+    L, dw, dv, dαβ = MatrixOperator(A), jl(seed), jl(zero(v)), zero(αβ)
+    dL = make_zero(L)
+    autodiff(set_runtime_activity(Reverse), Const(f!), Const, Duplicated(jl(w₀), dw), Duplicated(jl(v), dv), Duplicated(αβ, dαβ), Duplicated(L, dL))
+
+    host = A isa JLArray ? Array : SparseMatrixCSC
+    A₀, dA = host(A), host(dL.A)
+    @test Array(dw) ≈ αβ[2] * seed
+    @test Array(dv) ≈ αβ[1] * A₀' * seed
+    @test dαβ ≈ [real(dot(seed, A₀ * v)), real(dot(seed, w₀))]
+    @test dA ≈ map((a, da) -> iszero(a) ? zero(da) : da, A₀, αβ[1] * reshape(seed, 6, :) * reshape(v, 5, :)')
 end
