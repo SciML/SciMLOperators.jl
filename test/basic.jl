@@ -968,6 +968,40 @@ end
     end
 end
 
+@testset "rectangular and single-factor ComposedOperator 5-arg mul!" begin
+    rng = MersenneTwister(2)
+    α, β = 2.0, 3.0
+    v = randn(rng, 5, 2)
+    for dims in ((3, 5), (5, 5), (3, 4, 5), (3, 4, 6, 5), (7, 4, 6, 5))
+        mats = [randn(rng, dims[i], dims[i + 1]) for i in 1:(length(dims) - 1)]
+        dense = foldl(*, mats)
+        for x in (v, v[:, 1])
+            L = cache_operator(ComposedOperator(MatrixOperator.(mats)...), x)
+            w0 = randn(rng, dims[1], size(x)[2:end]...)
+
+            # repeated, as the first call may resize the cache
+            for _ in 1:2
+                @test mul!(copy(w0), L, x) ≈ dense * x
+                @test mul!(copy(w0), L, x, α, β) ≈ α * (dense * x) + β * w0
+                w = copy(w0)
+                L(w, x, x, nothing, 0.0, α, β)
+                @test w ≈ α * (dense * x) + β * w0
+            end
+            for zero_β in (false, 0.0)
+                @test mul!(fill(NaN, size(w0)), L, x, α, zero_β) ≈ α * (dense * x)
+                w = fill(NaN, size(w0))
+                L(w, x, x, nothing, 0.0, α, zero_β)
+                @test w ≈ α * (dense * x)
+            end
+        end
+    end
+
+    # one factor: `w` is not saved in the cache, which has the eltype of `v`
+    x = ones(Float32, 5)
+    L = cache_operator(ComposedOperator(MatrixOperator(ones(3, 5))), x)
+    @test mul!(fill(1.0e40, 3), L, x, 2.0, 3.0) ≈ fill(3.0e40, 3)
+end
+
 @testset "update_coefficients type stability" begin
     u = rand(N)
     p = nothing

@@ -1234,7 +1234,9 @@ end
 
     exprs = []
     for i in N:-1:1
-        if i == N
+        if N == 1
+            push!(exprs, :(mul!(w, L.ops[$i], v)))
+        elseif i == N
             # Last operator: mul!(L.cache[N-1], L.ops[N], v)
             push!(exprs, :(mul!(L.cache[$(N - 1)], L.ops[$i], v)))
         elseif i == 1
@@ -1265,12 +1267,20 @@ function LinearAlgebra.mul!(
     @assert iscached(L) """cache needs to be set up for operator of type
     $L. Set up cache by calling `cache_operator(L, v)`."""
 
-    cache = L.cache[end]
+    # one factor: `cache` has the eltype of `v`, which may be too narrow to hold `w`
+    cache = length(L.ops) == 1 ? similar(w) : _dest_cache(L, w)
     copy!(cache, w)
 
     mul!(w, L, v)
     lmul!(α, w)
     return axpy!(β, cache, w)
+end
+
+# Where the 5-arg forms save `w`. `L.cache[end]` is sized like `v`: `copy!` resizes it for a
+# vector `w`, but it cannot hold a matrix `w` of another size.
+function _dest_cache(L::ComposedOperator, w)
+    cache = L.cache[end]
+    return w isa AbstractMatrix && size(cache) != size(w) ? similar(w) : cache
 end
 
 # v = u * L = ((u * L.ops[1]) * L.ops[2]) ⋯ * L.ops[N] if every factor has it, otherwise (L' u')'
@@ -1442,7 +1452,7 @@ end
 
 function _apply_composed!(mode, L::ComposedOperator, w, v, u, p, t, α, β; kwargs...)
     mode isa Val{false} && _prepare_composed!(iscached, L, u, p, t; kwargs...)
-    cache = L.cache[end]
+    cache = _dest_cache(L, w)
     copy!(cache, w)
 
     _apply_composed!(mode, L, w, v, u, p, t; kwargs...)
