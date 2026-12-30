@@ -391,10 +391,25 @@ end
         parent_b = zeros(N, K + 1)
         L = AffineOperator(A, B, view(parent_b, :, 1:K); update_func! = iip)
         Lnew = update_coefficients(L, u, p, t1)
-        @test Lnew.b isa Matrix
+        @test Lnew.b isa SubArray
         @test Lnew.b ≈ p * t1
         @test iszero(parent_b)
         @test L(v, u, p, t1) ≈ A * v + B * (p * t1)
+    end
+
+    @testset "only update_func!, repeated-index view b" begin
+        L = AddVector(view(zeros(1), [1, 1]); update_func! = (b, u, p, t) -> (b[1] = t))
+        L1 = update_coefficients(L, u, p, 3.0)
+        @test L.b == [0.0, 0.0]
+        @test L1.b == [3.0, 3.0]
+    end
+
+    @testset "only update_func!, callback typed on SubArray" begin
+        f! = (b::SubArray, u, p, t) -> fill!(b, t)
+        L = AddVector(view(zeros(3), 1:2); update_func! = f!)
+        L1 = update_coefficients(L, u, p, t1)
+        @test L.b == [0.0, 0.0]
+        @test L1.b == [t1, t1]
     end
 
     @testset "only update_func!, nested b" begin
