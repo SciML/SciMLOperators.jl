@@ -290,13 +290,17 @@ Base.@constprop :aggressive function (L::MatrixOperator)(
     mul!(w, L.A, v, α, β)
 end
 
-# Return `A' * y`, and add `α * y * x'` to the stored entries of `dA` (`nothing` to skip it). These are the two products in the
-# reverse rule of `A * x`. Matrices that don't store all their entries need their own method.
-adjoint_product!(::Nothing, A, y, x, α) = A' * y
-function adjoint_product!(dA::DenseMatrix, A, y, x, α)
-    mul!(dA, y, x', α, true)
-    return A' * y
+# The products in the reverse rule of `A * x`: add `α * A' * y` to `dx` and `α * y * x'` to `dA`, and return `dot(A * x, y)`.
+# `dx`, `dA` and `x` can be `nothing` if they are not needed.
+function add_adjoint_products!(dx, dA, A, y, x, α)
+    Aᴴy = A' * y
+    isnothing(dx) || (dx .+= α .* Aᴴy)
+    isnothing(dA) || add_outer_product!(dA, y, x, α)
+    return isnothing(x) ? nothing : dot(x, Aᴴy)
 end
+
+# A sparse matrix has a derivative only for its stored entries, so each storage format needs its own method
+add_outer_product!(dA::DenseMatrix, y, x, α) = mul!(dA, y, x', α, true)
 
 # TODO - add tests for MatrixOperator indexing
 # propagate_inbounds here for the getindex fallback

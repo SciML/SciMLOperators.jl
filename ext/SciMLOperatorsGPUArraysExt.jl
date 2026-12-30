@@ -10,12 +10,10 @@ expand(ptr, inds) = (similar(inds) .= searchsortedlast.(Ref(ptr), 1:length(inds)
 stored_indices(A::AbstractGPUSparseMatrixCSC) = (A.rowVal, expand(A.colPtr, A.rowVal))
 stored_indices(A::AbstractGPUSparseMatrixCSR) = (expand(A.rowPtr, A.colVal), A.colVal)
 
-function SciMLOperators.adjoint_product!(
-        dA::Union{AbstractGPUSparseMatrixCSC, AbstractGPUSparseMatrixCSR}, A, y, x, α
-    )
+function SciMLOperators.add_outer_product!(dA::Union{AbstractGPUSparseMatrixCSC, AbstractGPUSparseMatrixCSR}, y, x, α)
     rows, cols = stored_indices(dA)
-    nonzeros(dA) .+= α .* vec(sum(y[rows, :] .* conj.(x[cols, :]); dims = 2))
-    return A' * y
+    nonzeros(dA) .+= α .* vec(mapreduce((yᵢ, xⱼ) -> yᵢ * conj(xⱼ), +, view(y, rows, :), view(x, cols, :); dims = 2))
+    return dA
 end
 
 end

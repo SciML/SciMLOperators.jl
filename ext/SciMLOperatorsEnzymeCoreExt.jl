@@ -2,7 +2,7 @@ module SciMLOperatorsEnzymeCoreExt
 
 using EnzymeCore: EnzymeRules, Active, Annotation, Const, make_zero
 using LinearAlgebra: dot, mul!
-using SciMLOperators: FilterKwargs, MatrixOperator, adjoint_product!
+using SciMLOperators: FilterKwargs, MatrixOperator, add_adjoint_products!
 using SparseArrays: AbstractSparseMatrix
 
 const NoUpdate = Union{Nothing, FilterKwargs{Nothing}}
@@ -15,10 +15,9 @@ function shadow(config, x::Annotation, i)
     return EnzymeRules.runtime_activity(config) && dx === x.val ? nothing : dx
 end
 
-# Cotangent of a scaling, from the product that defines it. The one of a real number is real, also if the vectors are complex
-cotangent(::Const, x, y) = nothing
-cotangent(::Active{T}, x, y) where {T <: Real} = convert(T, real(dot(x, y)))
-cotangent(::Active{T}, x, y) where {T <: Number} = convert(T, dot(x, y))
+# Cotangent `x̄` of a scaling. The one of a real number is real, also if the vectors are complex
+cotangent(::Const, x̄) = nothing
+cotangent(::Active{T}, x̄) where {T} = convert(T, T <: Real ? real(x̄) : x̄)
 
 zero_cotangent(::Annotation) = nothing
 zero_cotangent(x::Active) = make_zero(x.val)
@@ -60,9 +59,8 @@ function EnzymeRules.reverse(
         dw, dL, dv = shadow(config, w, i), shadow(config, L, i), shadow(config, v, i)
         isnothing(dw) && return map(zero_cotangent, αβ)
 
-        Aᴴdw = adjoint_product!(isnothing(dL) ? nothing : dL.A, L.val.A, dw, v₀, conj(α.val))
-        isnothing(dv) || (dv .+= conj(α.val) .* Aᴴdw)
-        dα, dβ = cotangent(α, v₀, Aᴴdw), cotangent(β, w₀, dw)
+        ᾱ = add_adjoint_products!(dv, isnothing(dL) ? nothing : dL.A, L.val.A, dw, v₀, conj(α.val))
+        dα, dβ = cotangent(α, ᾱ), β isa Const ? nothing : cotangent(β, dot(w₀, dw))
         isone(β.val) || (dw .*= conj(β.val))
         return isempty(αβ) ? () : (dα, dβ)
     end

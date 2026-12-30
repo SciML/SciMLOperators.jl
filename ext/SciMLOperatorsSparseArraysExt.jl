@@ -22,21 +22,22 @@ function SparseArrays.sparse(L::SciMLOperators.NullOperator)
 end
 SparseArrays.sparse(L::SciMLOperators.TensorSumOperator) = sum(sparse, L.products)
 
-# Both products in a single pass over the stored entries
-function SciMLOperators.adjoint_product!(dA::SparseArrays.SparseMatrixCSC, A::SparseArrays.SparseMatrixCSC, y, x, α)
+# A single pass over the stored entries, which are the same in `A` and `dA`
+function SciMLOperators.add_adjoint_products!(dx, dA::SparseArrays.SparseMatrixCSC, A::SparseArrays.SparseMatrixCSC, y, x, α)
+    SparseArrays.nnz(dA) == SparseArrays.nnz(A) || throw(DimensionMismatch("a sparse matrix and its derivative must have the same stored entries"))
     rows, vals, dvals = SparseArrays.rowvals(A), SparseArrays.nonzeros(A), SparseArrays.nonzeros(dA)
-    Aᴴy = similar(x)
+    s = zero(eltype(y))
     @inbounds for k in axes(x, 2), j in axes(A, 2)
-        αx̄ = α * conj(x[j, k])
-        s = zero(eltype(Aᴴy))
+        x̄, Aᴴy = conj(x[j, k]), zero(eltype(y))
         @simd for i in SparseArrays.nzrange(A, j)
             yᵢ = y[rows[i], k]
-            s += conj(vals[i]) * yᵢ
-            dvals[i] += yᵢ * αx̄
+            Aᴴy += conj(vals[i]) * yᵢ
+            dvals[i] += α * yᵢ * x̄
         end
-        Aᴴy[j, k] = s
+        isnothing(dx) || (dx[j, k] += α * Aᴴy)
+        s += x̄ * Aᴴy
     end
-    return Aᴴy
+    return s
 end
 
 end

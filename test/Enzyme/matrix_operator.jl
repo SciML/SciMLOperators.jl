@@ -53,6 +53,19 @@ with_entries(A::SparseMatrixCSC, x) = SparseMatrixCSC(size(A)..., A.colptr, A.ro
     test_gradient(loss_sum, v, [0.3]; mode)
 end
 
+# The first call compiles
+function allocations(dx, dA, A, y, x, α)
+    SciMLOperators.add_adjoint_products!(dx, dA, A, y, x, α)
+    return @allocated SciMLOperators.add_adjoint_products!(dx, dA, A, y, x, α)
+end
+
+@testset "Products of the rule for a sparse matrix" begin
+    A, y, x = sprandn(ComplexF64, 6, 5, 0.5), randn(ComplexF64, 6), randn(ComplexF64, 5)
+    @test allocations(zero(x), copy(A), A, y, x, 0.7) == 0
+    # Without its stored entries, the derivative of the matrix would be written out of bounds
+    @test_throws DimensionMismatch SciMLOperators.add_adjoint_products!(zero(x), zero(A), A, y, x, 0.7)
+end
+
 @testset "$matrix MatrixOperator (batches)" for (matrix, A) in (("Dense", randn(6, 5)), ("Sparse", sprandn(6, 5, 0.5)))
     w₀, v, αβ = randn(6), randn(5), [0.7, -0.4]
     f!(w, v, αβ) = (MatrixOperator(A)(w, v, nothing, nothing, 0.0, αβ[1], αβ[2]); nothing)

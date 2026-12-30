@@ -10,7 +10,7 @@ using PrecompileTools: @compile_workload, @setup_workload
 using SciMLPublic: @public
 
 using LinearAlgebra: LinearAlgebra, Adjoint, Bidiagonal, Factorization, I,
-    Transpose, UniformScaling, axpby!, axpy!, ishermitian,
+    Transpose, UniformScaling, axpby!, axpy!, dot, ishermitian,
     isposdef, issuccess, issymmetric, lu, opnorm
 
 import ArrayInterface
