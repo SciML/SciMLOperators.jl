@@ -169,6 +169,16 @@ Base.size(L::MatrixOperator) = size(L.A)
 Base.iszero(L::MatrixOperator) = iszero(L.A)
 # The update functions of a wrapped operator act on the `A` they are given, the wrapper's own
 # storage, viewed as the matrix that the wrapped operator's update functions expect.
+# `op(A)` is a view of `A` for some storage types and a copy for others (which also depends on
+# the Julia version, e.g. for `Bidiagonal`), so a copy is written back into `A`.
+function update_through!(op, update_func!, A, u, p, t; kwargs...)
+    B = op(A)
+    update_func!(B, u, p, t; kwargs...)
+    C = op(B)
+    C === A || copyto!(A, C)
+    return nothing
+end
+
 for op in (
         :adjoint,
         :transpose,
@@ -188,10 +198,13 @@ for op in (
                     kwargs...
                 )
             )
-        update_func! = isnothingfunc(L.update_func!) ? nothing :
-            (
-                A, u, p, t; kwargs...,
-            ) -> L.update_func!($op(A), u, p, t; kwargs...)
+        # also defined for an out-of-place only `L`, as `copyto!` into e.g. the adjoint of a
+        # `Symmetric` matrix throws, while `copyto!` into the `Symmetric` matrix itself works
+        inner_update! = isnothingfunc(L.update_func!) ?
+            (B, u, p, t; kwargs...) -> copyto_update!(L.update_func, B, u, p, t; kwargs...) :
+            L.update_func!
+        update_func! = (A, u, p, t; kwargs...) ->
+        update_through!($op, inner_update!, A, u, p, t; kwargs...)
 
         return MatrixOperator(
             $op(L.A);
@@ -221,8 +234,12 @@ function Base.conj(L::MatrixOperator)
         (
             A, u, p, t; kwargs...,
         ) -> begin
-            L.update_func!(conj!(A), u, p, t; kwargs...)
             conj!(A)
+            try
+                L.update_func!(A, u, p, t; kwargs...)
+        finally
+                conj!(A)
+        end
         end
 
     return MatrixOperator(
@@ -248,18 +265,23 @@ function update_coefficients(L::MatrixOperator, u, p, t; kwargs...)
     return L
 end
 
+function copyto_update!(update_func, A, u, p, t; kwargs...)
+    if !ArrayInterface.ismutable(A)
+        msg = """`update_coefficients!` cannot update a `MatrixOperator` holding
+        an immutable matrix ($(typeof(A))) through an out-of-place
+        `update_func`. Use `update_coefficients(L, u, p, t)` instead, or
+        construct the operator with a mutating `update_func!`."""
+        throw(ArgumentError(msg))
+    end
+    copyto!(A, update_func(A, u, p, t; kwargs...))
+    return nothing
+end
+
 function update_coefficients!(L::MatrixOperator, u, p, t; kwargs...)
     if !isnothingfunc(L.update_func!)
         L.update_func!(L.A, u, p, t; kwargs...)
     elseif !isnothingfunc(L.update_func)
-        if !ArrayInterface.ismutable(L.A)
-            msg = """`update_coefficients!` cannot update a `MatrixOperator` holding
-            an immutable matrix ($(typeof(L.A))) through an out-of-place
-            `update_func`. Use `update_coefficients(L, u, p, t)` instead, or
-            construct the operator with a mutating `update_func!`."""
-            throw(ArgumentError(msg))
-        end
-        copyto!(L.A, L.update_func(L.A, u, p, t; kwargs...))
+        copyto_update!(L.update_func, L.A, u, p, t; kwargs...)
     end
     return nothing
 end

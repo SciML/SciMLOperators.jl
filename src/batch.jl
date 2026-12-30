@@ -69,8 +69,12 @@ function Base.conj(L::BatchedDiagonalOperator) # TODO - test this thoroughly
             (
                 diag, u, p, t; kwargs...,
             ) -> begin
-                L.update_func!(conj!(diag), u, p, t; kwargs...)
                 conj!(diag)
+                try
+                    L.update_func!(diag, u, p, t; kwargs...)
+            finally
+                    conj!(diag)
+            end
             end
         uf, uf!
     end
