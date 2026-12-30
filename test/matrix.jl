@@ -505,6 +505,33 @@ end
     orig_w = copy(w)
     L(w, v, u, p, t, α, β)
     @test w ≈ α * expected + β * orig_w
+
+    # update_coefficients! with both funcs prefers update_func!
+    L = AffineOperator(
+        A, B, zeros(N, K);
+        update_func = (b, u, p, t) -> zero(b),
+        update_func! = (b, u, p, t) -> b .= p * t
+    )
+    update_coefficients!(L, u, p, t)
+    @test L.b ≈ p * t
+
+    # update_coefficients! with only update_func!
+    L = AffineOperator(A, B, zeros(N, K); update_func! = (b, u, p, t) -> b .= p * t)
+    update_coefficients!(L, u, p, t)
+    @test L.b ≈ p * t
+
+    # update_coefficients! with only an out-of-place update_func
+    b0 = zeros(N, K)
+    L = AffineOperator(A, B, b0; update_func = (b, u, p, t) -> p * t)
+    update_coefficients!(L, u, p, t)
+    @test L.b === b0
+    @test b0 ≈ p * t
+
+    # immutable storage cannot be updated in place through an out-of-place func
+    Limm = AffineOperator(
+        A, B, reshape(1.0:(N * K), N, K); update_func = (b, u, p, t) -> p * t
+    )
+    @test_throws ArgumentError update_coefficients!(Limm, u, p, t)
 end
 
 @testset "TensorProductOperator, square = $square" for square in [false, true]

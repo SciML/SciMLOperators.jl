@@ -895,8 +895,17 @@ function update_coefficients(L::AffineOperator, u, p, t; kwargs...)
 end
 
 function update_coefficients!(L::AffineOperator, u, p, t; kwargs...)
-    if !isnothingfunc(L.update_func)
+    if !isnothingfunc(L.update_func!)
         L.update_func!(L.b, u, p, t; kwargs...)
+    elseif !isnothingfunc(L.update_func)
+        if !ArrayInterface.ismutable(L.b)
+            msg = """`update_coefficients!` cannot update an `AffineOperator` holding
+            an immutable vector or matrix `b` ($(typeof(L.b))) through an out-of-place
+            `update_func`. Use `update_coefficients(L, u, p, t)` instead, or
+            construct the operator with a mutating `update_func!`."""
+            throw(ArgumentError(msg))
+        end
+        copyto!(L.b, L.update_func(L.b, u, p, t; kwargs...))
     end
     for op in getops(L)
         update_coefficients!(op, u, p, t; kwargs...)
