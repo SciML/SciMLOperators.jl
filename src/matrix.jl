@@ -167,6 +167,8 @@ function Base.show(io::IO, L::MatrixOperator)
 end
 Base.size(L::MatrixOperator) = size(L.A)
 Base.iszero(L::MatrixOperator) = iszero(L.A)
+# The update functions of a wrapped operator act on the `A` they are given, the wrapper's own
+# storage, viewed as the matrix that the wrapped operator's update functions expect.
 for op in (
         :adjoint,
         :transpose,
@@ -174,30 +176,22 @@ for op in (
     @eval function Base.$op(L::MatrixOperator)
         isconstant(L) && return MatrixOperator($op(L.A))
 
-        update_func = L.update_func === nothing ? nothing :
+        update_func = isnothingfunc(L.update_func) ? nothing :
             (
                 A, u, p, t; kwargs...,
             ) -> $op(
                 L.update_func(
-                    $op(L.A),
+                    $op(A),
                     u,
                     p,
                     t;
                     kwargs...
                 )
             )
-        update_func! = L.update_func! === nothing ? nothing :
+        update_func! = isnothingfunc(L.update_func!) ? nothing :
             (
                 A, u, p, t; kwargs...,
-            ) -> $op(
-                L.update_func!(
-                    $op(L.A),
-                    u,
-                    p,
-                    t;
-                    kwargs...
-                )
-            )
+            ) -> L.update_func!($op(A), u, p, t; kwargs...)
 
         return MatrixOperator(
             $op(L.A);
@@ -211,24 +205,24 @@ end
 function Base.conj(L::MatrixOperator)
     isconstant(L) && return MatrixOperator(conj(L.A))
 
-    update_func = L.update_func === nothing ? nothing :
+    update_func = isnothingfunc(L.update_func) ? nothing :
         (
             A, u, p, t; kwargs...,
         ) -> conj(
             L.update_func(
-                conj(L.A),
+                conj(A),
                 u,
                 p,
                 t;
                 kwargs...
             )
         )
-    update_func! = L.update_func! === nothing ? nothing :
+    update_func! = isnothingfunc(L.update_func!) ? nothing :
         (
             A, u, p, t; kwargs...,
         ) -> begin
-            L.update_func!(conj!(L.A), u, p, t; kwargs...)
-            conj!(L.A)
+            L.update_func!(conj!(A), u, p, t; kwargs...)
+            conj!(A)
         end
 
     return MatrixOperator(

@@ -1048,3 +1048,92 @@ end
     copyto!(d, [1.0 2 3; 4 5 6; 7 8 9])
     @test d.A == [1.0 2 3; 4 5 6; 7 8 9]
 end
+
+@testset "adjoint/transpose/conj of updatable operators ($T, $(nameof(typeof(wrap(zeros(T, 2, 2))))))" for T in (
+            Float64, ComplexF64,
+        ),
+        wrap in (identity, sparse)
+
+    B1 = wrap(rand(T, 3, 3))
+    B2 = wrap(rand(T, 3, 3))
+    v = rand(T, 3)
+    A0 = wrap(ones(T, 3, 3))
+
+    # in-place funcs returning the mutated array and returning `nothing`, and out-of-place
+    kws = (
+        (; update_func! = (A, u, p, t) -> (A .= t .* p)),
+        (; update_func! = (A, u, p, t) -> (A .= t .* p; nothing)),
+        (; update_func = (A, u, p, t) -> t .* p),
+    )
+
+    @testset "$op" for op in (adjoint, transpose, conj)
+        for kw in kws
+            L = MatrixOperator(copy(A0); kw...)
+            opL = op(L)
+
+            for (B, t) in ((B1, 1), (B2, 2))
+                update_coefficients!(opL, nothing, B, t)
+                @test opL.A == op(t * B)
+                @test opL * v ≈ op(Matrix(t * B)) * v
+            end
+            # adjoint and transpose share the storage of `L`, as does conj of a real matrix
+            if op !== conj || T <: Real
+                @test L.A == 2 * B2
+            else
+                @test L.A == A0
+            end
+
+            @test update_coefficients(op(L), nothing, B1, 3).A == op(3 * B1)
+
+            # applying the wrapper twice gives back the original matrix
+            opopL = op(opL)
+            update_coefficients!(opopL, nothing, B1, 1)
+            @test opopL.A == B1
+        end
+
+        # the update function sees the current matrix in the orientation of `L`
+        for kw in (
+                (; update_func! = (A, u, p, t) -> (A .+= p)),
+                (; update_func = (A, u, p, t) -> A + p),
+            )
+            opL = op(MatrixOperator(copy(A0); kw...))
+            update_coefficients!(opL, nothing, B1, 0)
+            update_coefficients!(opL, nothing, B2, 0)
+            @test opL.A ≈ op(A0 + B1 + B2)
+        end
+    end
+
+    @testset "copy of $op does not update the original" for op in (adjoint, transpose)
+        L = MatrixOperator(copy(A0); update_func! = (A, u, p, t) -> (A .= p))
+        opL = copy(op(L))
+        update_coefficients!(opL, nothing, B1, 0)
+        @test opL.A == op(B1)
+        @test L.A == A0
+    end
+end
+
+@testset "adjoint/transpose/conj of updatable BatchedDiagonalOperator ($T)" for T in (
+        Float64, ComplexF64,
+    )
+    d1 = rand(T, 3, 2)
+    d2 = rand(T, 3, 2)
+
+    kws = (
+        (; update_func! = (diag, u, p, t) -> (diag .= t .* p)),
+        (; update_func = (diag, u, p, t) -> t .* p),
+    )
+
+    @testset "$op" for (op, elop) in ((adjoint, conj), (transpose, identity), (conj, conj))
+        for kw in kws
+            L = DiagonalOperator(ones(T, 3, 2); kw...)
+            opL = op(L)
+
+            for (d, t) in ((d1, 1), (d2, 2))
+                update_coefficients!(opL, nothing, d, t)
+                @test opL.diag == elop.(t * d)
+            end
+
+            @test update_coefficients(op(L), nothing, d1, 3).diag == elop.(3 * d1)
+        end
+    end
+end
