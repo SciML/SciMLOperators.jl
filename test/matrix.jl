@@ -391,6 +391,7 @@ end
         parent_b = zeros(N, K + 1)
         L = AffineOperator(A, B, view(parent_b, :, 1:K); update_func! = iip)
         Lnew = update_coefficients(L, u, p, t1)
+        @test Lnew.b isa Matrix
         @test Lnew.b ≈ p * t1
         @test iszero(parent_b)
         @test L(v, u, p, t1) ≈ A * v + B * (p * t1)
@@ -403,6 +404,15 @@ end
         @test L.b == [[0.0], [0.0]]
         @test L1.b == [[t1], [0.0]]
         @test L2.b == [[t2], [0.0]]
+    end
+
+    @testset "only update_func!, sparse b with stored zeros" begin
+        b0 = sparse([1, 2], [1, 1], [0.0, 0.0], N, K)
+        L = AffineOperator(A, B, b0; update_func! = (b, u, p, t) -> fill!(nonzeros(b), t))
+        L1 = update_coefficients(L, u, p, t1)
+        @test nonzeros(b0) == [0.0, 0.0]
+        @test nonzeros(L1.b) == [t1, t1]
+        @test L(v, u, p, t1) ≈ A * v + B * Matrix(L1.b)
     end
 end
 

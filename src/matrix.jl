@@ -891,7 +891,10 @@ function update_coefficients(L::AffineOperator, u, p, t; kwargs...)
     if !isnothingfunc(L.update_func)
         @reset L.b = L.update_func(L.b, u, p, t; kwargs...)
     elseif !isnothingfunc(L.update_func!)
-        b = deepcopy(L.b)
+        # `copy` materializes only what a view shows and keeps sparse stored zeros;
+        # mutable elements need `deepcopy` to stay independent of `L.b`
+        b = copy(L.b)
+        isbitstype(eltype(b)) || (b = deepcopy(b))
         L.update_func!(b, u, p, t; kwargs...)
         @reset L.b = b
     end
