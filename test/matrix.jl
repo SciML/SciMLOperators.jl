@@ -369,7 +369,10 @@ end
     @testset "$label" for (label, funcs) in (
             ("only update_func!", (; update_func! = iip)),
             ("only update_func", (; update_func = oop)),
-            ("both", (; update_func = oop, update_func! = iip)),
+            (
+                "both",
+                (; update_func = oop, update_func! = (b, u, p, t) -> error("unused")),
+            ),
         )
         b0 = zeros(N, K)
         L = AffineOperator(A, B, b0; funcs...)
@@ -391,6 +394,15 @@ end
         @test Lnew.b ≈ p * t1
         @test iszero(parent_b)
         @test L(v, u, p, t1) ≈ A * v + B * (p * t1)
+    end
+
+    @testset "only update_func!, nested b" begin
+        L = AddVector([[0.0], [0.0]]; update_func! = (b, u, p, t) -> fill!(b[1], t))
+        L1 = update_coefficients(L, u, p, t1)
+        L2 = update_coefficients(L, u, p, t2)
+        @test L.b == [[0.0], [0.0]]
+        @test L1.b == [[t1], [0.0]]
+        @test L2.b == [[t2], [0.0]]
     end
 end
 
