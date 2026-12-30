@@ -171,12 +171,29 @@ Base.iszero(L::MatrixOperator) = iszero(L.A)
 # storage, viewed as the matrix that the wrapped operator's update functions expect.
 # `op(A)` is a view of `A` for some storage types and a copy for others (which also depends on
 # the Julia version, e.g. for `Bidiagonal`), so a copy is written back into `A`.
-function update_through!(op, update_func!, A, u, p, t; kwargs...)
+function update_through!(op, storage, update_func!, A, u, p, t; kwargs...)
     B = op(A)
-    update_func!(B, u, p, t; kwargs...)
-    C = op(B)
-    C === A || copyto!(A, C)
+    if B isa Union{Adjoint, Transpose} && !(storage isa Union{Adjoint, Transpose})
+        # `A` was materialized, e.g. by `copy(op(L))`: `update_func!` gets the storage type it
+        # was written for, as e.g. `nonzeros` does not accept a lazy wrapper
+        M = copy(B)
+        update_func!(M, u, p, t; kwargs...)
+        copyto!(A, copy(op(M)))
+    else
+        update_func!(B, u, p, t; kwargs...)
+        C = op(B)
+        C === A || copyto!(A, C)
+    end
     return nothing
+end
+
+# Out-of-place form of an in-place update, leaving `A` (which may be shared with `L`) as it is
+function out_of_place(update_func!)
+    return (A, u, p, t; kwargs...) -> begin
+        B = copy(A)
+        update_func!(B, u, p, t; kwargs...)
+        B
+    end
 end
 
 for op in (
@@ -186,7 +203,14 @@ for op in (
     @eval function Base.$op(L::MatrixOperator)
         isconstant(L) && return MatrixOperator($op(L.A))
 
-        update_func = isnothingfunc(L.update_func) ? nothing :
+        # also defined for an out-of-place only `L`, as `copyto!` into e.g. the adjoint of a
+        # `Symmetric` matrix throws, while `copyto!` into the `Symmetric` matrix itself works
+        inner_update! = isnothingfunc(L.update_func!) ?
+            (B, u, p, t; kwargs...) -> copyto_update!(L.update_func, B, u, p, t; kwargs...) :
+            L.update_func!
+        update_func! = (A, u, p, t; kwargs...) ->
+        update_through!($op, L.A, inner_update!, A, u, p, t; kwargs...)
+        update_func = isnothingfunc(L.update_func) ? out_of_place(update_func!) :
             (
                 A, u, p, t; kwargs...,
             ) -> $op(
@@ -198,13 +222,6 @@ for op in (
                     kwargs...
                 )
             )
-        # also defined for an out-of-place only `L`, as `copyto!` into e.g. the adjoint of a
-        # `Symmetric` matrix throws, while `copyto!` into the `Symmetric` matrix itself works
-        inner_update! = isnothingfunc(L.update_func!) ?
-            (B, u, p, t; kwargs...) -> copyto_update!(L.update_func, B, u, p, t; kwargs...) :
-            L.update_func!
-        update_func! = (A, u, p, t; kwargs...) ->
-        update_through!($op, inner_update!, A, u, p, t; kwargs...)
 
         return MatrixOperator(
             $op(L.A);
@@ -218,18 +235,6 @@ end
 function Base.conj(L::MatrixOperator)
     isconstant(L) && return MatrixOperator(conj(L.A))
 
-    update_func = isnothingfunc(L.update_func) ? nothing :
-        (
-            A, u, p, t; kwargs...,
-        ) -> conj(
-            L.update_func(
-                conj(A),
-                u,
-                p,
-                t;
-                kwargs...
-            )
-        )
     update_func! = isnothingfunc(L.update_func!) ? nothing :
         (
             A, u, p, t; kwargs...,
@@ -241,6 +246,18 @@ function Base.conj(L::MatrixOperator)
                 conj!(A)
         end
         end
+    update_func = isnothingfunc(L.update_func) ? out_of_place(update_func!) :
+        (
+            A, u, p, t; kwargs...,
+        ) -> conj(
+            L.update_func(
+                conj(A),
+                u,
+                p,
+                t;
+                kwargs...
+            )
+        )
 
     return MatrixOperator(
         conj(L.A);

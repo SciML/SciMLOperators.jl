@@ -1209,3 +1209,54 @@ end
     @test_throws ErrorException update_coefficients!(D, nothing, nothing, 0)
     @test D.diag == conj(A)
 end
+
+@testset "updating a copied $op operator keeps the storage type" for op in (adjoint, transpose)
+    A = rand(ComplexF64, 3, 3)
+
+    L = MatrixOperator(sparse(A); update_func! = (A, u, p, t) -> (nonzeros(A) .*= 2))
+    opL = copy(op(L))
+    update_coefficients!(opL, nothing, nothing, 0)
+    @test opL.A == op(2 * A)
+    @test L.A == A
+
+    S = Symmetric(A)
+    P = Symmetric(rand(ComplexF64, 3, 3))
+    for kw in (
+            (; update_func = (A, u, p, t) -> p),
+            (; update_func! = (A, u, p, t) -> (parent(A) .= parent(p))),
+        )
+        L = MatrixOperator(Symmetric(copy(parent(S))); kw...)
+        opL = copy(op(L))
+        update_coefficients!(opL, nothing, P, 0)
+        @test Matrix(opL.A) == op(Matrix(P))
+        @test L.A == S
+    end
+end
+
+@testset "out-of-place update of $op with only update_func! ($T)" for op in (
+            adjoint, transpose, conj,
+        ),
+        T in (Float64, ComplexF64)
+
+    A = rand(T, 3, 3)
+    P = rand(T, 3, 3)
+    add!(A, u, p, t) = (A .+= p)
+
+    L = MatrixOperator(copy(A); update_func! = add!)
+    opL = op(L)
+    @test update_coefficients(opL, nothing, P, 0).A == op(A + P)
+    @test opL * A[:, 1] == op(A) * A[:, 1]
+    @test opL(A[:, 1], nothing, P, 0) ≈ op(A + P) * A[:, 1]
+    @test opL.A == op(A)
+    @test L.A == A
+
+    # `adjoint` and `conj` of a real `BatchedDiagonalOperator` share its update functions
+    if T <: Complex && op !== transpose
+        D = DiagonalOperator(copy(A); update_func! = add!)
+        opD = op(D)
+        @test update_coefficients(opD, nothing, P, 0).diag == conj(A + P)
+        @test opD.diag == conj(A)
+        @test D.diag == A
+        @test isconstant(op(DiagonalOperator(copy(A))))
+    end
+end
