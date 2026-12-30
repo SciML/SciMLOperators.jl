@@ -38,6 +38,18 @@ const UPDATE_COEFFS_WARNING = """
     [this issue](https://github.com/SciML/SciMLOperators.jl/issues/159).
 """
 
+const OOP_UPDATE_FUNC!_NOTE = """
+!!! warning "Some out-of-place calls mutate the operator"
+    If a `MatrixOperator` or `DiagonalOperator` (including
+    `BatchedDiagonalOperator`) is given `update_func!` but no `update_func`,
+    then `update_coefficients(L, u, p, t)` and `L(v, u, p, t)` apply
+    `update_func!` to the array stored in `L`. `L` is mutated, and
+    `update_coefficients` returns `L` itself, so the results of earlier calls
+    change with every later update. This also applies when such an operator is a
+    component of a composed operator. To leave `L` unchanged, also provide an
+    `update_func` that returns a new array; out-of-place calls then use it.
+"""
+
 """
 $SIGNATURES
 
@@ -48,7 +60,11 @@ with the positional arguments `(u, p, t)` and keyword arguments
 corresponding to the symbols provided to the operator via kwarg
 `accepted_kwargs`.
 
-This method is out-of-place, i.e. fully non-mutating and `Zygote`-compatible.
+This method is out-of-place: it returns the updated operator instead of
+requiring `L` to be updated in place. It does not mutate `L`, except for the
+components described in the warning below.
+
+$(OOP_UPDATE_FUNC!_NOTE)
 
 $(UPDATE_COEFFS_WARNING)
 
@@ -66,7 +82,8 @@ $(UPDATE_COEFFS_WARNING)
 
 # Returns
 
-A new operator representing the updated state. `L` is not mutated.
+An operator representing the updated state. `L` is not mutated, unless it is or
+contains an operator with only `update_func!`, as described above.
 
 # Examples
 

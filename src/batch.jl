@@ -7,6 +7,8 @@ Acts on `AbstractArray`s of the same size as `diag`. The update function is
 called by `update_coefficients!` and is assumed to have the following signature:
 
     update_func(diag::AbstractArray, u, p, t; <accepted kwarg fields>) -> [modifies diag]
+
+$(OOP_UPDATE_FUNC!_NOTE)
 """
 struct BatchedDiagonalOperator{T, D, F, F!} <: AbstractSciMLOperator{T}
     diag::D

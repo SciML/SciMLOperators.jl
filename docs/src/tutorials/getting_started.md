@@ -106,6 +106,10 @@ Or if you use the operator application, it will update and apply in one step:
 opB(v, Array(2:1.0:6), 0.5, nothing) # opB(u,p,t)*v
 ```
 
+`opB` was given only `update_func!`, so this out-of-place call also overwrites the
+matrix stored in `opB`, as does `update_coefficients(opB, u, p, t)`. See
+[`update_coefficients`](@ref).
+
 This is how for example, when an ODE solver asks for an operator `L(u,p,t)*u`, this is how
 such an operator can be defined. Notice that the interface can be queried to understand
 the traits of the operator, such as for example whether an operator is constant (does not
