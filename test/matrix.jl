@@ -361,27 +361,36 @@ end
     A = rand(N, N)
     B = rand(N, N)
     p = rand(N, K)
-    t = rand()
-    expected = A * v + B * (p * t)
+    t1, t2 = 1.0, 2.0
 
     oop = (b, u, p, t) -> p * t
     iip = (b, u, p, t) -> b .= p * t
 
-    @testset "$label" for (label, funcs, mutates_b) in (
-            ("only update_func!", (; update_func! = iip), true),
-            ("only update_func", (; update_func = oop), false),
-            ("both", (; update_func = oop, update_func! = iip), false),
+    @testset "$label" for (label, funcs) in (
+            ("only update_func!", (; update_func! = iip)),
+            ("only update_func", (; update_func = oop)),
+            ("both", (; update_func = oop, update_func! = iip)),
         )
         b0 = zeros(N, K)
         L = AffineOperator(A, B, b0; funcs...)
-        Lnew = update_coefficients(L, u, p, t)
-        @test Lnew.b ≈ p * t
-        @test (Lnew.b === b0) == mutates_b
-        @test b0 ≈ (mutates_b ? p * t : zeros(N, K))
+        L1 = update_coefficients(L, u, p, t1)
+        L2 = update_coefficients(L, u, p, t2)
+        @test L.b === b0
+        @test iszero(b0)
+        @test L1.b ≈ p * t1
+        @test L2.b ≈ p * t2
 
-        # fresh operator so the call has to do the update itself
-        L = AffineOperator(A, B, zeros(N, K); funcs...)
-        @test L(v, u, p, t) ≈ expected
+        @test L(v, u, p, t1) ≈ A * v + B * (p * t1)
+        @test iszero(b0)
+    end
+
+    @testset "only update_func!, view b" begin
+        parent_b = zeros(N, K + 1)
+        L = AffineOperator(A, B, view(parent_b, :, 1:K); update_func! = iip)
+        Lnew = update_coefficients(L, u, p, t1)
+        @test Lnew.b ≈ p * t1
+        @test iszero(parent_b)
+        @test L(v, u, p, t1) ≈ A * v + B * (p * t1)
     end
 end
 

@@ -891,7 +891,9 @@ function update_coefficients(L::AffineOperator, u, p, t; kwargs...)
     if !isnothingfunc(L.update_func)
         @reset L.b = L.update_func(L.b, u, p, t; kwargs...)
     elseif !isnothingfunc(L.update_func!)
-        L.update_func!(L.b, u, p, t; kwargs...)
+        b = copy(L.b)
+        L.update_func!(b, u, p, t; kwargs...)
+        @reset L.b = b
     end
     return L
 end
