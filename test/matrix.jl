@@ -355,6 +355,36 @@ end
     @test_throws ArgumentError update_coefficients!(Dimm, u, p, t)
 end
 
+@testset "AffineOperator out-of-place update_coefficients" begin
+    u = rand(N, K)
+    v = rand(N, K)
+    A = rand(N, N)
+    B = rand(N, N)
+    p = rand(N, K)
+    t = rand()
+    expected = A * v + B * (p * t)
+
+    oop = (b, u, p, t) -> p * t
+    iip = (b, u, p, t) -> b .= p * t
+
+    @testset "$label" for (label, funcs, mutates_b) in (
+            ("only update_func!", (; update_func! = iip), true),
+            ("only update_func", (; update_func = oop), false),
+            ("both", (; update_func = oop, update_func! = iip), false),
+        )
+        b0 = zeros(N, K)
+        L = AffineOperator(A, B, b0; funcs...)
+        Lnew = update_coefficients(L, u, p, t)
+        @test Lnew.b ≈ p * t
+        @test (Lnew.b === b0) == mutates_b
+        @test b0 ≈ (mutates_b ? p * t : zeros(N, K))
+
+        # fresh operator so the call has to do the update itself
+        L = AffineOperator(A, B, zeros(N, K); funcs...)
+        @test L(v, u, p, t) ≈ expected
+    end
+end
+
 @testset "AffineOperator" begin
     # Vectors for testing
     u = rand(N, K)  # Update vector
