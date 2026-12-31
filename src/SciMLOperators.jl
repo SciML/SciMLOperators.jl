@@ -249,6 +249,10 @@ Therefore, the out-of-place evaluation function is equivalent to
 calling `update_coefficients` followed by `Base.*`. Notice that
 the out-of-place evaluation does not return the updated operator.
 
+The exception is a `MatrixOperator` or `DiagonalOperator` given `update_func!`
+but no `update_func`: the out-of-place calls apply `update_func!` to its stored
+array, so they mutate it too (see [`update_coefficients`](@ref)).
+
 On the other hand, the in-place evaluation function, `L(w, v, u, p, t)`,
 mutates `L`, and is equivalent to calling `update_coefficients!`
 followed by `mul!`. The in-place update behavior works the same way,
@@ -366,6 +370,7 @@ include("batch.jl")
 include("func.jl")
 include("tensor.jl")
 include("woperator.jl")
+include("ad.jl")
 include("adapt.jl")
 include("precompile.jl")
 
@@ -384,6 +389,7 @@ export
     TensorSumOperator,
     WOperator,
     StaticWOperator,
+    HessianOperator,
     jacobian_stale,
     mark_jacobian_updated!,
     mark_jacobian_current!
@@ -408,7 +414,9 @@ export update_coefficients!,
 
 # Documented but not exported: core abstract types, lazy-algebra result types,
 # and developer extension hooks used through qualified access downstream.
-@public AbstractSciMLOperator, AbstractSciMLScalarOperator,
+# `JacobianOperator` is not exported because SciMLJacobianOperators exports its own
+# binding of that name, and exporting both makes unqualified calls ambiguous.
+@public JacobianOperator, AbstractSciMLOperator, AbstractSciMLScalarOperator,
     AbstractWOperator,
     ScaledOperator, AddedOperator, ComposedOperator,
     InvertedOperator, AdjointOperator, TransposedOperator,

@@ -23,6 +23,8 @@ are not provided.
 
 $(UPDATE_COEFFS_WARNING)
 
+$(OOP_UPDATE_FUNC!_NOTE)
+
 # Arguments
 
   - `A::AbstractMatrix`: Matrix used for the current operator action.
@@ -422,6 +424,8 @@ Plain tuples like `(:dtgamma,)` are deprecated but still supported.
 are not provided.
 
 $(UPDATE_COEFFS_WARNING)
+
+$(OOP_UPDATE_FUNC!_NOTE)
 
 # Arguments
 
