@@ -249,6 +249,10 @@ Therefore, the out-of-place evaluation function is equivalent to
 calling `update_coefficients` followed by `Base.*`. Notice that
 the out-of-place evaluation does not return the updated operator.
 
+The exception is a `MatrixOperator` or `DiagonalOperator` given `update_func!`
+but no `update_func`: the out-of-place calls apply `update_func!` to its stored
+array, so they mutate it too (see [`update_coefficients`](@ref)).
+
 On the other hand, the in-place evaluation function, `L(w, v, u, p, t)`,
 mutates `L`, and is equivalent to calling `update_coefficients!`
 followed by `mul!`. The in-place update behavior works the same way,

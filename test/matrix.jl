@@ -220,6 +220,25 @@ end
     )
 end
 
+# Documented behaviour: with only `update_func!`, out-of-place updates mutate `L`
+@testset "Out-of-place update with only update_func! ($label)" for (label, L) in (
+        ("MatrixOperator", MatrixOperator(zeros(2, 2); update_func! = (A, u, p, t) -> A .= t)),
+        ("vector diagonal", DiagonalOperator(zeros(2); update_func! = (d, u, p, t) -> d .= t)),
+        (
+            "matrix diagonal",
+            DiagonalOperator(zeros(2, 2); update_func! = (d, u, p, t) -> d .= t),
+        ),
+    )
+    stored(op) = op isa MatrixOperator ? op.A : op.diag
+
+    L1 = update_coefficients(L, nothing, nothing, 1.0)
+    L2 = update_coefficients(L, nothing, nothing, 2.0)
+
+    @test L1 === L2 === L
+    @test stored(L1) === stored(L)
+    @test all(==(2.0), diag(stored(L)))
+end
+
 @testset "DiagonalOperator update test" begin
     # Vectors for testing
     u = rand(N, K)  # Update vector
