@@ -374,6 +374,54 @@ end
     @test_throws ArgumentError update_coefficients!(Dimm, u, p, t)
 end
 
+@testset "BatchedDiagonalOperator update_coefficients returns an operator" begin
+    d = [2.0 4.0; 3.0 5.0]
+    u = rand(2, 2)
+    p = 3.0
+    t = 0.0
+    oop(diag, u, p, t) = p * d
+    iip(diag, u, p, t) = diag .= p .* d
+
+    D = DiagonalOperator(copy(d))
+    @test update_coefficients(D, u, p, t) === D
+    update_coefficients!(D, u, p, t)
+    @test D.diag == d
+
+    Doop = DiagonalOperator(copy(d); update_func = oop)
+    @test update_coefficients(Doop, u, p, t).diag == p * d
+    @test Doop.diag == d
+    update_coefficients!(Doop, u, p, t)
+    @test Doop.diag == p * d
+
+    Diip = DiagonalOperator(copy(d); update_func! = iip)
+    @test update_coefficients(Diip, u, p, t) === Diip
+    @test Diip.diag == p * d
+    Diip = DiagonalOperator(copy(d); update_func! = iip)
+    update_coefficients!(Diip, u, p, t)
+    @test Diip.diag == p * d
+
+    # composites rebuild themselves from the updated factors
+    M = [1.0 2.0; 3.0 4.0]
+    λ = [2.0, 3.0]
+    v = rand(4)
+    L = kron(DiagonalOperator(λ), MatrixOperator(M))
+    @test update_coefficients(L, v, p, t) * v ≈ kron(Diagonal(λ), M) * v
+    @test L(v, v, p, t) ≈ kron(Diagonal(λ), M) * v
+
+    # as an outer factor, column `i` of a matrix diagonal scales inner row `i`
+    L = kron(DiagonalOperator(d), MatrixOperator(M))
+    expected = Diagonal(vec(permutedims(d))) * kron(I(2), M) * v
+    @test update_coefficients(L, v, p, t) * v ≈ expected
+    @test L(v, v, p, t) ≈ expected
+
+    # as a block, column `j` of a matrix diagonal scales column `j` of the input
+    V = rand(4, 2)
+    L = BlockDiagonalOperator(DiagonalOperator(d), MatrixOperator(M))
+    expected = reduce(hcat, [cat(Diagonal(d[:, j]), M; dims = (1, 2)) * V[:, j] for j in 1:2])
+    @test update_coefficients(L, V, p, t) * V ≈ expected
+    @test L(V, V, p, t) ≈ expected
+end
+
 @testset "AffineOperator" begin
     # Vectors for testing
     u = rand(N, K)  # Update vector

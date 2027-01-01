@@ -106,8 +106,8 @@ function update_coefficients(L::BatchedDiagonalOperator, u, p, t; kwargs...)
         return @reset L.diag = L.update_func(L.diag, u, p, t; kwargs...)
     elseif !isnothingfunc(L.update_func!)
         L.update_func!(L.diag, u, p, t; kwargs...)
-        return L
     end
+    return L
 end
 
 function update_coefficients!(L::BatchedDiagonalOperator, u, p, t; kwargs...)
