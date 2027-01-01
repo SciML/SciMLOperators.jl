@@ -894,6 +894,10 @@ function update_coefficients(L::AffineOperator, u, p, t; kwargs...)
     @reset L.B = update_coefficients(L.B, u, p, t; kwargs...)
     if !isnothingfunc(L.update_func)
         @reset L.b = L.update_func(L.b, u, p, t; kwargs...)
+    elseif !isnothingfunc(L.update_func!)
+        b = deepcopy(L.b)
+        L.update_func!(b, u, p, t; kwargs...)
+        @reset L.b = b
     end
     return L
 end

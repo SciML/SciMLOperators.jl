@@ -374,6 +374,82 @@ end
     @test_throws ArgumentError update_coefficients!(Dimm, u, p, t)
 end
 
+@testset "AffineOperator out-of-place update_coefficients" begin
+    u = rand(N, K)
+    v = rand(N, K)
+    A = rand(N, N)
+    B = rand(N, N)
+    p = rand(N, K)
+    t1, t2 = 1.0, 2.0
+
+    oop = (b, u, p, t) -> p * t
+    iip = (b, u, p, t) -> b .= p * t
+
+    @testset "$label" for (label, funcs) in (
+            ("only update_func!", (; update_func! = iip)),
+            ("only update_func", (; update_func = oop)),
+            (
+                "both",
+                (; update_func = oop, update_func! = (b, u, p, t) -> error("unused")),
+            ),
+        )
+        b0 = zeros(N, K)
+        L = AffineOperator(A, B, b0; funcs...)
+        L1 = update_coefficients(L, u, p, t1)
+        L2 = update_coefficients(L, u, p, t2)
+        @test L.b === b0
+        @test iszero(b0)
+        @test L1.b ≈ p * t1
+        @test L2.b ≈ p * t2
+
+        @test L(v, u, p, t1) ≈ A * v + B * (p * t1)
+        @test iszero(b0)
+    end
+
+    @testset "only update_func!, view b" begin
+        parent_b = zeros(N, K + 1)
+        L = AffineOperator(A, B, view(parent_b, :, 1:K); update_func! = iip)
+        Lnew = update_coefficients(L, u, p, t1)
+        @test Lnew.b isa SubArray
+        @test Lnew.b ≈ p * t1
+        @test iszero(parent_b)
+        @test L(v, u, p, t1) ≈ A * v + B * (p * t1)
+    end
+
+    @testset "only update_func!, repeated-index view b" begin
+        L = AddVector(view(zeros(1), [1, 1]); update_func! = (b, u, p, t) -> (b[1] = t))
+        L1 = update_coefficients(L, u, p, 3.0)
+        @test L.b == [0.0, 0.0]
+        @test L1.b == [3.0, 3.0]
+    end
+
+    @testset "only update_func!, callback typed on SubArray" begin
+        f! = (b::SubArray, u, p, t) -> fill!(b, t)
+        L = AddVector(view(zeros(3), 1:2); update_func! = f!)
+        L1 = update_coefficients(L, u, p, t1)
+        @test L.b == [0.0, 0.0]
+        @test L1.b == [t1, t1]
+    end
+
+    @testset "only update_func!, nested b" begin
+        L = AddVector([[0.0], [0.0]]; update_func! = (b, u, p, t) -> fill!(b[1], t))
+        L1 = update_coefficients(L, u, p, t1)
+        L2 = update_coefficients(L, u, p, t2)
+        @test L.b == [[0.0], [0.0]]
+        @test L1.b == [[t1], [0.0]]
+        @test L2.b == [[t2], [0.0]]
+    end
+
+    @testset "only update_func!, sparse b with stored zeros" begin
+        b0 = sparse([1, 2], [1, 1], [0.0, 0.0], N, K)
+        L = AffineOperator(A, B, b0; update_func! = (b, u, p, t) -> fill!(nonzeros(b), t))
+        L1 = update_coefficients(L, u, p, t1)
+        @test nonzeros(b0) == [0.0, 0.0]
+        @test nonzeros(L1.b) == [t1, t1]
+        @test L(v, u, p, t1) ≈ A * v + B * Matrix(L1.b)
+    end
+end
+
 @testset "AffineOperator" begin
     # Vectors for testing
     u = rand(N, K)  # Update vector
