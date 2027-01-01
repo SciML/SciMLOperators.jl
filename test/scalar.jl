@@ -110,6 +110,12 @@ end
     @inferred convert(Float32, β)
     @test convert(Number, β) ≈ x * x
 
+    # the type of the converted value is known also for complex coefficients
+    β = (-1im * α) * α
+    @test β isa ComposedScalarOperator
+    @test (@inferred convert(Number, β)) ≈ -1im * x * x
+    @test (@inferred convert(Float64, ScalarOperator(1.0f0) * ScalarOperator(2.0f0))) === 2.0
+
     β = inv(α)
     @test β isa InvertedScalarOperator
     @test β(v, u, nothing, 0.0) ≈ (1 / x) * v
