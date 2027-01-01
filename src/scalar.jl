@@ -506,9 +506,9 @@ for T in SCALINGNUMBERTYPES[2:end]
     end
 end
 
-function Base.convert(T::Type{<:Number}, α::ComposedScalarOperator)
-    iszero(α) && return zero(T)
-    return prod(concretize, α.ops)
+function Base.convert(::Type{T}, α::ComposedScalarOperator{S}) where {T <: Number, S}
+    x = iszero(α) ? zero(S) : convert(S, prod(concretize, α.ops))
+    return convert(T, x::S)
 end
 
 function Base.show(io::IO, α::ComposedScalarOperator)
