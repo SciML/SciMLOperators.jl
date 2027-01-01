@@ -55,25 +55,29 @@ function Base.conj(L::BatchedDiagonalOperator) # TODO - test this thoroughly
         update_func! = if isreal(L)
         L.update_func, L.update_func!
     else
-        uf = L.update_func === nothing ? nothing :
+        uf! = isnothingfunc(L.update_func!) ? nothing :
             (
-                L, u, p, t; kwargs...,
+                diag, u, p, t; kwargs...,
+            ) -> begin
+                conj!(diag)
+                try
+                    L.update_func!(diag, u, p, t; kwargs...)
+            finally
+                    conj!(diag)
+            end
+            end
+        uf = isnothingfunc(L.update_func) ? (uf! === nothing ? nothing : out_of_place(uf!)) :
+            (
+                diag, u, p, t; kwargs...,
             ) -> conj(
                 L.update_func(
-                    conj(L.diag),
+                    conj(diag),
                     u,
                     p,
                     t;
                     kwargs...
                 )
             )
-        uf! = L.update_func! === nothing ? nothing :
-            (
-                L, u, p, t; kwargs...,
-            ) -> begin
-                L.update_func!(conj!(L.diag), u, p, t; kwargs...)
-                conj!(L.diag)
-            end
         uf, uf!
     end
 

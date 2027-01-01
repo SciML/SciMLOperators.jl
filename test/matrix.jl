@@ -1105,3 +1105,215 @@ end
     copyto!(d, [1.0 2 3; 4 5 6; 7 8 9])
     @test d.A == [1.0 2 3; 4 5 6; 7 8 9]
 end
+
+@testset "adjoint/transpose/conj of updatable operators ($T, $(nameof(typeof(wrap(zeros(T, 2, 2))))))" for T in (
+            Float64, ComplexF64,
+        ),
+        wrap in (identity, sparse)
+
+    B1 = wrap(rand(T, 3, 3))
+    B2 = wrap(rand(T, 3, 3))
+    v = rand(T, 3)
+    A0 = wrap(ones(T, 3, 3))
+
+    # in-place funcs returning the mutated array and returning `nothing`, and out-of-place
+    kws = (
+        (; update_func! = (A, u, p, t) -> (A .= t .* p)),
+        (; update_func! = (A, u, p, t) -> (A .= t .* p; nothing)),
+        (; update_func = (A, u, p, t) -> t .* p),
+    )
+
+    @testset "$op" for op in (adjoint, transpose, conj)
+        for kw in kws
+            L = MatrixOperator(copy(A0); kw...)
+            opL = op(L)
+
+            for (B, t) in ((B1, 1), (B2, 2))
+                update_coefficients!(opL, nothing, B, t)
+                @test opL.A == op(t * B)
+                @test opL * v ≈ op(Matrix(t * B)) * v
+            end
+            # adjoint and transpose share the storage of `L`, as does conj of a real matrix
+            if op !== conj || T <: Real
+                @test L.A == 2 * B2
+            else
+                @test L.A == A0
+            end
+
+            @test update_coefficients(op(L), nothing, B1, 3).A == op(3 * B1)
+
+            # applying the wrapper twice gives back the original matrix
+            opopL = op(opL)
+            update_coefficients!(opopL, nothing, B1, 1)
+            @test opopL.A == B1
+        end
+
+        # the update function sees the current matrix in the orientation of `L`
+        for kw in (
+                (; update_func! = (A, u, p, t) -> (A .+= p)),
+                (; update_func = (A, u, p, t) -> A + p),
+            )
+            opL = op(MatrixOperator(copy(A0); kw...))
+            update_coefficients!(opL, nothing, B1, 0)
+            update_coefficients!(opL, nothing, B2, 0)
+            @test opL.A ≈ op(A0 + B1 + B2)
+        end
+    end
+
+    @testset "copy of $op does not update the original" for op in (adjoint, transpose)
+        L = MatrixOperator(copy(A0); update_func! = (A, u, p, t) -> (A .= p))
+        opL = copy(op(L))
+        update_coefficients!(opL, nothing, B1, 0)
+        @test opL.A == op(B1)
+        @test L.A == A0
+    end
+end
+
+@testset "adjoint/transpose/conj of updatable BatchedDiagonalOperator ($T)" for T in (
+        Float64, ComplexF64,
+    )
+    d1 = rand(T, 3, 2)
+    d2 = rand(T, 3, 2)
+
+    kws = (
+        (; update_func! = (diag, u, p, t) -> (diag .= t .* p)),
+        (; update_func = (diag, u, p, t) -> t .* p),
+    )
+
+    @testset "$op" for (op, elop) in ((adjoint, conj), (transpose, identity), (conj, conj))
+        for kw in kws
+            L = DiagonalOperator(ones(T, 3, 2); kw...)
+            opL = op(L)
+
+            for (d, t) in ((d1, 1), (d2, 2))
+                update_coefficients!(opL, nothing, d, t)
+                @test opL.diag == elop.(t * d)
+            end
+
+            @test update_coefficients(op(L), nothing, d1, 3).diag == elop.(3 * d1)
+        end
+    end
+end
+
+# `op(A)` is a view of `A` for some storage types and a copy for others, e.g. complex
+# `Bidiagonal` on Julia 1.10, so the updates are checked for each of them.
+set_storage!(A::Diagonal, B) = (A.diag .= B.diag)
+set_storage!(A::Union{Bidiagonal, SymTridiagonal}, B) = (A.dv .= B.dv; A.ev .= B.ev)
+set_storage!(A::Tridiagonal, B) = (A.dl .= B.dl; A.d .= B.d; A.du .= B.du)
+set_storage!(A::Union{Symmetric, Hermitian}, B) = (parent(A) .= parent(B))
+set_storage!(A, B) = (A .= B)
+
+# changes one entry, keeping the others as they are
+bump_storage!(A::Diagonal) = (A.diag[1] += 5)
+bump_storage!(A::Union{Bidiagonal, SymTridiagonal}) = (A.dv[1] += 5)
+bump_storage!(A::Tridiagonal) = (A.d[1] += 5)
+bump_storage!(A::Union{Symmetric, Hermitian}) = (parent(A)[1, 1] += 5)
+bump_storage!(A) = (A[1, 1] += 5)
+
+@testset "adjoint/transpose/conj update every storage type ($T)" for T in (Float64, ComplexF64)
+    # real diagonal, so that the `Hermitian` wrapper is one
+    offdiag(n) = (X = rand(T, n, n); X - Diagonal(X) + Diagonal(rand(real(T), n)))
+    X1 = offdiag(3)
+    X2 = offdiag(3)
+
+    wraps = (
+        identity, sparse, x -> Diagonal(diag(x)), x -> Bidiagonal(x, :U), x -> Bidiagonal(x, :L),
+        Tridiagonal, x -> SymTridiagonal(diag(x), diag(x, 1)), Symmetric, Hermitian,
+    )
+
+    @testset "$op $(nameof(typeof(wrap(copy(X1)))))" for op in (adjoint, transpose, conj),
+            wrap in wraps
+
+        mk(X) = wrap(copy(X))
+        B = mk(X2)
+        new = op(Matrix(B))
+        # `L` either shares the updated storage or is left as it was, never in between
+        old_or_new(L) = Matrix(L.A) in (Matrix(mk(X1)), Matrix(B))
+
+        L = MatrixOperator(mk(X1); update_func! = (A, u, p, t) -> (set_storage!(A, p); nothing))
+        opL = op(L)
+        update_coefficients!(opL, nothing, B, 0)
+        @test Matrix(opL.A) == new
+        @test old_or_new(L)
+
+        # an update which depends on the current state of the matrix
+        opL = op(MatrixOperator(mk(X1); update_func! = (A, u, p, t) -> (bump_storage!(A); nothing)))
+        update_coefficients!(opL, nothing, nothing, 0)
+        update_coefficients!(opL, nothing, nothing, 0)
+        R = mk(X1)
+        bump_storage!(R)
+        bump_storage!(R)
+        @test Matrix(opL.A) == op(Matrix(R))
+
+        L = MatrixOperator(mk(X1); update_func = (A, u, p, t) -> p)
+        @test Matrix(update_coefficients(op(L), nothing, B, 0).A) == new
+        opL = op(L)
+        update_coefficients!(opL, nothing, B, 0)
+        @test Matrix(opL.A) == new
+        @test old_or_new(L)
+    end
+end
+
+@testset "a throwing update leaves conj operators as they were" begin
+    fail!(A, u, p, t) = error("update failed")
+    A = rand(ComplexF64, 3, 3)
+
+    opL = conj(MatrixOperator(copy(A); update_func! = fail!))
+    @test_throws ErrorException update_coefficients!(opL, nothing, nothing, 0)
+    @test opL.A == conj(A)
+
+    D = conj(DiagonalOperator(copy(A); update_func! = fail!))
+    @test_throws ErrorException update_coefficients!(D, nothing, nothing, 0)
+    @test D.diag == conj(A)
+end
+
+@testset "updating a copied $op operator keeps the storage type" for op in (adjoint, transpose)
+    A = rand(ComplexF64, 3, 3)
+
+    L = MatrixOperator(sparse(A); update_func! = (A, u, p, t) -> (nonzeros(A) .*= 2))
+    opL = copy(op(L))
+    update_coefficients!(opL, nothing, nothing, 0)
+    @test opL.A == op(2 * A)
+    @test L.A == A
+
+    S = Symmetric(A)
+    P = Symmetric(rand(ComplexF64, 3, 3))
+    for kw in (
+            (; update_func = (A, u, p, t) -> p),
+            (; update_func! = (A, u, p, t) -> (parent(A) .= parent(p))),
+        )
+        L = MatrixOperator(Symmetric(copy(parent(S))); kw...)
+        opL = copy(op(L))
+        update_coefficients!(opL, nothing, P, 0)
+        @test Matrix(opL.A) == op(Matrix(P))
+        @test L.A == S
+    end
+end
+
+@testset "out-of-place update of $op with only update_func! ($T)" for op in (
+            adjoint, transpose, conj,
+        ),
+        T in (Float64, ComplexF64)
+
+    A = rand(T, 3, 3)
+    P = rand(T, 3, 3)
+    add!(A, u, p, t) = (A .+= p)
+
+    L = MatrixOperator(copy(A); update_func! = add!)
+    opL = op(L)
+    @test update_coefficients(opL, nothing, P, 0).A == op(A + P)
+    @test opL * A[:, 1] == op(A) * A[:, 1]
+    @test opL(A[:, 1], nothing, P, 0) ≈ op(A + P) * A[:, 1]
+    @test opL.A == op(A)
+    @test L.A == A
+
+    # `adjoint` and `conj` of a real `BatchedDiagonalOperator` share its update functions
+    if T <: Complex && op !== transpose
+        D = DiagonalOperator(copy(A); update_func! = add!)
+        opD = op(D)
+        @test update_coefficients(opD, nothing, P, 0).diag == conj(A + P)
+        @test opD.diag == conj(A)
+        @test D.diag == A
+        @test isconstant(op(DiagonalOperator(copy(A))))
+    end
+end
