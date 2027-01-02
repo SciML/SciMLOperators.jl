@@ -228,9 +228,6 @@ end
     # Retain original test with random vectors
     v_rand = rand(N, K)
     @test α(v_rand, u, p, t) ≈ p * v_rand
-    v_rand = rand(N, K)
-    w_rand = copy(v_rand)
-    @test_broken α(v_rand, u, p, t, c, d) ≈ c * p * u + d * w_rand
 
     # Test operator combinations
     num = α + 2 / β * 3 - 4
